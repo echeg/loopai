@@ -568,6 +568,22 @@ Tests must redirect HOME or config paths to `t.TempDir()` and must never touch e
 
 Task plans use `### Task N:` or `### Iteration N:` headings and Markdown checkboxes. The task phase handles only the first incomplete section per executor iteration.
 
+Completion rules live in two places: `pkg/plan` (`HasUncompletedCheckbox`, `FileHasUncompletedCheckbox`,
+`fenceTracker`) and `task_complete_fallback` in `scripts/copilot-as-claude/copilot-as-claude.sh`, which
+synthesizes `ALL_TASKS_DONE` on a clean Copilot exit. Every unchecked box in a Task section counts, with
+no exemption for text quoting `[ ]` or `[x]`: that exemption once let a run accept `ALL_TASKS_DONE` with
+a task such as "mark all tasks `[x]`" undone, and `task.txt` already tells the agent to tick a box it
+cannot complete, so a format-example box costs at most one extra iteration. Boxes inside fenced blocks
+are skipped. A fence opens at any indentation; its closer has the same character, a run at least as
+long, no info string, and indentation at most 3 beyond the opener, a tab counting as 4 columns. A task
+section ends at `##`, or at `#` once the title is set, followed by a space, a tab, or end of line
+(`sectionHeaderPattern`), so `#123 ...` stays inside the task. Padding in both rules is ASCII space or
+tab only: the wrapper uses `[ \t]` rather than `[[:space:]]`, which matches Unicode spaces in a UTF-8
+locale, and allows a trailing CR because `read -r` keeps it while `ParsePlan` strips it. `fence_skip`
+mirrors `fenceTracker` and the wrapper's heading checks mirror `ParsePlan`, so a change to either side
+must be made to the other, or the wrapper synthesizes a signal the task phase rejects, or withholds one
+it would accept.
+
 Review-only startup guards live in `cmd/loopai`: `worktreeIgnoredWarning` reports that an explicit
 `--worktree` has no effect, and `checkReviewDiffRange` calls
 `git.Service.DiffRangeEmptyContext` before executor dependency checks, progress logging, or reporter
