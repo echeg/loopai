@@ -173,7 +173,7 @@ func (h *journalHooks) onSection(section status.Section) {
 func (h *journalHooks) onTask(n int) {
 	parsed, tasks := h.parsePlan()
 	ev := runs.Event{Type: runs.EventTask, N: n, M: len(tasks)}
-	if n >= 1 && n <= len(tasks) && (parsed == nil || parsed.Tasks[n-1].HasUncompletedActionableWork()) {
+	if n >= 1 && n <= len(tasks) && (parsed == nil || parsed.Tasks[n-1].HasUncompletedCheckbox()) {
 		ev.Title = tasks[n-1].Title
 	}
 	h.append(ev)
@@ -318,7 +318,7 @@ func taskInfos(p *plan.Plan) []runs.TaskInfo {
 	return infos
 }
 
-// taskStatuses lists every task's status by plan position. A task with no actionable work left is
+// taskStatuses lists every task's status by plan position. A task with no unchecked box left is
 // done, as the task phase treats it when choosing the next position, so a task without checkboxes
 // is done too; a partially ticked task is active.
 func taskStatuses(p *plan.Plan) []runs.TaskStatus {
@@ -326,7 +326,7 @@ func taskStatuses(p *plan.Plan) []runs.TaskStatus {
 	for i, t := range p.Tasks {
 		st := runs.ProgressPending
 		switch {
-		case !t.HasUncompletedActionableWork():
+		case !t.HasUncompletedCheckbox():
 			st = runs.ProgressDone
 		case t.Status == plan.TaskStatusActive:
 			st = runs.ProgressActive
