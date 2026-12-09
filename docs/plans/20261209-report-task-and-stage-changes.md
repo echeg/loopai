@@ -316,12 +316,14 @@
 - [x] verify test coverage of the new files meets the project standard (80%+)
 
 ### Task 8: [Final] Update documentation
-- [ ] update the completion-report section of `README.md` with the task block, the stage table, its
+- [x] update the completion-report section of `README.md` with the task block, the stage table, its
   columns, the classification rules, and the meaning of `(partial)` and of the baseline line
-- [ ] update the report paragraph of `llms.txt` the same way, in compact form
-- [ ] update `CLAUDE.md`: the stage cursor, its change points, the carry-over rule across record
+- [x] update the report paragraph of `llms.txt` the same way, in compact form
+- [x] update `CLAUDE.md`: the stage cursor, its change points, the carry-over rule across record
   resets, why sums over stages differ from the whole-branch diff, why finalize is not a row, and
   the `SplitReportSummary` seam used by `pr_body.go` and `detach_journal.go`
+- [x] ➕ fix a pre-existing race in the hang-mode detach test stub: its unused ack `*os.File` could be
+  finalized during the gate wait, closing fd 4 so the launcher read an exit (`runtime.KeepAlive`)
 
 *Note: loopai automatically moves completed plans to `docs/plans/completed/`*
 

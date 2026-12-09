@@ -902,6 +902,68 @@ The report contract is eleven sections (the title and ten level-two headings), i
 `Door: one-way | two-way` and a one-word `Blast radius`. `extractReport` still validates only
 the report title, so older reports and customized prompts remain supported.
 
+`Runner.runReport` passes the model-authored report and `factsOnlyReport` alike through
+`addReportBlocks` (`report_blocks.go`), which inserts two Go-rendered blocks inside existing
+sections, so no heading is added and the `TestSkillContract` fingerprint is unaffected: the task
+block (`**Task (from the plan):**`, `RunFacts.TaskOverview`, `**Result:**`) directly under
+`## Summary`, and `renderStageTable` directly under `## Change scope`. They are inserted rather than
+copied by the model out of `{{RUN_FACTS}}` because a customized `report.txt` left by an earlier
+`--init` would silently lose them, and because the facts-only fallback has no model at all.
+Headings are located fence-aware through `plan.FencedLines`; a report lacking one gets that block
+skipped with one progress-log line, and an empty overview or stage table inserts nothing.
+`TaskOverview` is `plan.Overview` (the first `## Overview` body, ended under `ParsePlan`'s
+`sectionHeaderPattern` with fenced lines skipped) capped by `boundTaskOverview` at
+`taskOverviewRuneCap` (4000 runes) with `truncatedRecordMarker`, closing any fence left open, by the
+cut or by the plan itself, through `plan.UnclosedFence` so the overview cannot swallow the sections
+after it. Consumers that
+read the Summary go through the exported seam `processor.SplitReportSummary`, which returns the
+task block and the result, or the whole body as result when the labels are absent:
+`reportPRBody` matches `factsOnlySummaryPattern` (anchored at `^- task iterations:`) on the result,
+since the task block now precedes the facts-only counters and would otherwise make a facts-only
+report select the report-backed PR body, and `reportSummary` (`detach_journal.go`) caps the result
+to `runs.CapReportSummary`'s 4 KiB, so `outcome.json`, the journal `report` event, and the Mode 2
+final message carry what was delivered rather than the plan text. `reportPRBody` still emits the
+whole Summary, task block included, and never the stage table.
+
+The stage table measures how many lines each stage changed. `RunRecord` carries `Stages`
+(`StageChange`: added lines per `classifyChangePath` category `Code`/`Tests`/`Docs`/`Other`, one
+`Deleted` total, `Partial`), `StageCursor` (the open stage and the working-tree snapshot taken when
+it opened), and `StageBaseline`, all `omitempty` under `runRecordVersion` 1. `Runner.openStage`
+takes `git.Service.WorkingTreeSnapshotContext` (a temp-index `add -A` tree with
+`loopaiRuntimePaths()` reset, built by the helper `writeWorkingTreeTree` it shares with
+`mergeWorkingTreeWouldConflict`, so the real index, tree, and refs stay untouched), diffs the
+cursor's tree to it with `TreeNumstatContext` (`diff --numstat -z -M`, a rename under its new path,
+a binary 0/0), adds the result to the outgoing stage, and moves the cursor; `closeStage` does the
+same and clears it. Snapshots and not boundary HEADs, because the external evaluator commits only
+on `EXTERNAL_REVIEW_DONE`: a loop ended by iteration cap or stalemate leaves its fixes uncommitted
+for post-review's `commitPrefix`, and a commit-based row would read 0 in exactly the runaway case the
+table exists for. Numbers are stored when measured and never recomputed at report time. The change
+points are `runFull` before the task phase (`tasks`), `runInternalReview` unless the checkpoint
+skips it (`internal review`), `ExternalReviewPhaseOpts.OnReviewerStart`, called right before each
+executed reviewer's `runLoop` and never for one resumed over (`ExternalReviewer.Key()`, the
+`ExternalDone` key `Tool + ":" + ModelSpec`), `runExternalAndPostReview` before the post-review loop
+unless skipped (`post-review`), and `afterTaskReview`'s deferred restore, which reopens `tasks`
+after the block's bookkeeping so per-task reviewer blocks and task segments alternate and sum into
+one entry each. `runFinalize` calls `closeStage` first: the base it merges is not the run's work,
+which is why finalize is not a row. `ModeTasksOnly` opens no stage. Each move is bounded by
+`stageSnapshotTimeout` (2 minutes) and is best-effort like the cmux and Orca reporters: a Git error
+or timeout marks the affected stage `Partial`, logs one progress-log line per run
+(`stageFailureLogged`), keeps the new cursor only with its tree, and returns nothing, while a
+canceled run context keeps the cursor untouched so a resumed invocation attributes the stage whole.
+A stored cursor whose tree was pruned fails the numstat and lands on the same partial path.
+`StageBaseline` is recorded once, on the first open of a record with no stage data, from
+`factsSource.DiffStats(r.DiffBase())` and only when it is non-zero; with it `renderStageTable` drops
+the `vs tasks` column and states the pre-existing size under the table instead, since the tasks row
+is then not the whole work it would be compared with. The three fields describe the branch rather
+than review outcomes, so `resetRunRecord` and both branches of `adoptLoadedRunRecord` copy them
+through `carryStageData` (and `resetRunRecord` saves at once when they are present, as it does for
+`PendingReviewFixes`), the stored-record branches of `startRunRecord` keep them with the record, and
+`reconcileRunRecord` leaves them alone. Sums over stages differ from the whole-branch `## Diff
+totals` on purpose: a line a task added and a review rewrote counts in both rows. `renderRunFacts`
+also gives the model the same table under `## Stage changes`, and `report.txt` tells it neither to
+restate the task nor to reproduce the table. `createRunner` wires `SetStageGit(req.GitSvc)`, the
+worktree's service in worktree mode; a nil source makes every stage call a no-op.
+
 `buildReportPRTitleBody` preserves the plan-derived title and legacy body, then prefers
 `closeoutTarget.report`; otherwise `locateCompletionReport` searches the associated sidecar
 on `refs/heads/<branch>` via `ShowFile`, then the working tree through `readPRPlan`.
