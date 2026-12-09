@@ -300,16 +300,20 @@
 - [x] run `make test` - must pass before task 7
 
 ### Task 7: Verify acceptance criteria
-- [ ] verify a full run's report carries the task block under `## Summary` and the stage table
+- [x] verify a full run's report carries the task block under `## Summary` and the stage table
   under `## Change scope` on both the model-authored and the facts-only path
-- [ ] verify a capped reviewer with uncommitted fixes is counted in its own row
-- [ ] verify the table survives a resumed run and a record reset after task-phase commits
-- [ ] verify a snapshot failure never changes a run's outcome
-- [ ] verify no file under `assets/` or `.claude-plugin/` changed and `skillContract` is unchanged
-- [ ] run `make test`
-- [ ] run `make lint` - all issues must be fixed
-- [ ] run `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify test coverage of the new files meets the project standard (80%+)
+- [x] verify a capped reviewer with uncommitted fixes is counted in its own row
+- [x] verify the table survives a resumed run and a record reset after task-phase commits
+- [x] verify a snapshot failure never changes a run's outcome
+- [x] ➕ add `TestRunner_StageGitFailureLeavesRunOutcome`: a full run whose every snapshot or numstat fails
+  still succeeds, runs every session, finalizes, and reports all stages `(partial)`
+- [x] ➕ fix pre-existing load-sensitive `cmd/loopai` test deadlines seen failing under `make test`:
+  `cancelWhenPathExists` fallback 5s -> 20s, gh `hang` stub 5s -> 30s with its two elapsed bounds 4s -> 15s
+- [x] verify no file under `assets/` or `.claude-plugin/` changed and `skillContract` is unchanged
+- [x] run `make test`
+- [x] run `make lint` - all issues must be fixed
+- [x] run `GOOS=windows GOARCH=amd64 go build ./...`
+- [x] verify test coverage of the new files meets the project standard (80%+)
 
 ### Task 8: [Final] Update documentation
 - [ ] update the completion-report section of `README.md` with the task block, the stage table, its

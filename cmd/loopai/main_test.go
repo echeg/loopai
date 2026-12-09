@@ -6498,11 +6498,15 @@ func writeExecutable(t *testing.T, path, content string) {
 	require.NoError(t, err)
 }
 
+// cancelWhenPathExists cancels once path appears. The fallback deadline only keeps a test from
+// hanging when the path never appears: it starts before the run's own setup, which under a loaded
+// full suite can take several seconds, so a short deadline would cancel before the stub writes the
+// files a test then asserts on. It stays below the 30s the hanging stubs sleep.
 func cancelWhenPathExists(cancel context.CancelFunc, path string) {
 	go func() {
 		ticker := time.NewTicker(5 * time.Millisecond)
 		defer ticker.Stop()
-		timer := time.NewTimer(5 * time.Second)
+		timer := time.NewTimer(20 * time.Second)
 		defer timer.Stop()
 		for {
 			if _, err := os.Stat(path); err == nil {
@@ -14888,7 +14892,7 @@ case "$1 $2" in
   fail) printf 'lint\tpass\t1m\thttps://ci.example/2\nbuild\tfail\t1m\thttps://ci.example/1\n'; exit 1 ;;
   nochecks) printf "no checks reported on the 'feature' branch\n" >&2; exit 1 ;;
   late) if [ "$n" -lt 2 ]; then printf "no checks reported on the 'feature' branch\n" >&2; exit 1; fi; exit 0 ;;
-  hang) exec sleep 5 ;;
+  hang) exec sleep 30 ;;
   slow) sleep 0.3; exit 0 ;;
   esac ;;
 "pr merge")
@@ -15136,7 +15140,7 @@ func TestRunFinalizeCloseout(t *testing.T) {
 
 		require.Error(t, res.incomplete)
 		assert.Equal(t, "PR checks did not finish within 300ms", res.incomplete.Error())
-		assert.Less(t, time.Since(start), 4*time.Second, "the timeout must stop gh pr checks --watch")
+		assert.Less(t, time.Since(start), 15*time.Second, "the timeout must stop gh pr checks --watch")
 		assert.False(t, res.merged)
 	})
 
@@ -15361,7 +15365,7 @@ func TestOpenFinalizePRStops(t *testing.T) {
 			res := runFinalizeCloseout(ctx, f.request(tc.mode), synced, "", log)
 
 			require.EqualError(t, res.incomplete, tc.wantErr)
-			assert.Less(t, time.Since(start), 4*time.Second, "a stop must not wait out a hanging gh call")
+			assert.Less(t, time.Since(start), 15*time.Second, "a stop must not wait out a hanging gh call")
 			assert.Equal(t, tc.wantPROpened, res.prOpened)
 			assert.False(t, res.merged)
 			calls := f.ghCalls(t)

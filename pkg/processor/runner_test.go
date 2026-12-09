@@ -2333,3 +2333,54 @@ func TestRunner_StageSequencePerMode(t *testing.T) {
 		})
 	}
 }
+
+func TestRunner_StageGitFailureLeavesRunOutcome(t *testing.T) {
+	steps := []stageStep{
+		{result: executor.Result{Output: "task done", Signal: status.Completed}},
+		{result: executor.Result{Output: "review done", Signal: status.ReviewDone}},
+		{result: executor.Result{Output: "review done", Signal: status.ReviewDone}},
+		{result: executor.Result{Output: "fixed issues"}},
+		{result: executor.Result{Output: "done", Signal: status.CodexDone}},
+		{result: executor.Result{Output: "review done", Signal: status.ReviewDone}},
+		{result: executor.Result{Output: "finalize done", Signal: status.FinalizeDone}},
+		{result: executor.Result{Output: "# Report: stages\n\n## Summary\ndone\n\n## Change scope\nsome files"}},
+	}
+	failing := map[string]*stageGitStub{
+		"every snapshot fails": {snapErrs: map[int]error{
+			1: errors.New("write-tree failed"), 2: errors.New("write-tree failed"), 3: errors.New("write-tree failed"),
+			4: errors.New("write-tree failed"), 5: errors.New("write-tree failed"),
+		}},
+		"every numstat fails": {numstatErr: errors.New("bad object")},
+	}
+	for name, g := range failing {
+		t.Run(name, func(t *testing.T) {
+			planFile := filepath.Join(t.TempDir(), "plan.md")
+			require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n\n## Overview\nShip it.\n\n## Implementation Steps\n\n### Task 1: first\n- [x] done"), 0o600))
+			claude := stageStepExecutor(t, nil, steps)
+			codex := newMockExecutor([]executor.Result{{Output: "found issue"}, {Output: "no issues found"}})
+			cfg := Config{
+				Mode: ModeFull, PlanFile: planFile, MaxIterations: 50, IterationDelayMs: 1, CodexEnabled: true,
+				FinalizeEnabled: true, FinalizeBase: "master", ReportEnabled: true, AppConfig: testAppConfig(t),
+			}
+			log := newRunnerMockLogger("progress.txt")
+			r := NewWithExecutors(cfg, log, Executors{Task: claude, Externals: []ExternalReviewer{
+				{Tool: config.ExternalReviewToolCodex, ModelSpec: "gpt-6-astra:high", Exec: codex},
+			}}, &status.PhaseHolder{})
+			r.SetFinalizeGit(upToDateFinalizeGit{})
+			r.SetStageGit(g)
+
+			require.NoError(t, r.Run(t.Context()), "a stage measurement failure never fails the run")
+
+			require.EqualError(t, claude.RunFunc(t.Context(), "").Error, "no more mock results", "every scripted session ran")
+			assert.Len(t, codex.RunCalls(), 2)
+			assert.Equal(t, FinalizeUpToDate, r.FinalizeOutcome().Status)
+			require.NotEmpty(t, r.record.Stages)
+			for _, stage := range r.record.Stages {
+				assert.True(t, stage.Partial, "stage %q must be marked partial", stage.Stage)
+			}
+			assert.Contains(t, r.Report(), "## Summary\n**Task (from the plan):**\n\nShip it.\n\n**Result:**\n\ndone")
+			assert.Contains(t, r.Report(), "| tasks (partial) |")
+			assert.Equal(t, 1, countStageFailures(log), "the failure is logged once per run")
+		})
+	}
+}
