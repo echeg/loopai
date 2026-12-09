@@ -93,6 +93,17 @@ func TestReportPRBody(t *testing.T) {
 			ok:      true,
 		},
 		{name: "empty summary", report: "## Summary\n", full: statsText, trimmed: statsText, ok: true},
+		{name: "facts-only report", report: factsOnlyPRReport("")},
+		{name: "facts-only report with the plan task block", report: factsOnlyPRReport(
+			"**Task (from the plan):**\n\nShip the feature.\n\n**Result:**\n\n")},
+		{
+			name: "assessed summary keeps the task block",
+			report: "## Summary\n**Task (from the plan):**\n\nShip the feature.\n\n**Result:**\n\nDelivered.\n" +
+				"## Change scope\n| stage |\n|---|\n| tasks |",
+			full:    "**Task (from the plan):**\n\nShip the feature.\n\n**Result:**\n\nDelivered.\n\n" + statsText,
+			trimmed: "**Task (from the plan):**\n\nShip the feature.\n\n**Result:**\n\nDelivered.\n\n" + statsText,
+			ok:      true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,6 +113,15 @@ func TestReportPRBody(t *testing.T) {
 			assert.Equal(t, tt.trimmed, trimmed)
 		})
 	}
+}
+
+// factsOnlyPRReport mirrors the Summary and assessment sections of processor's facts-only report,
+// with taskBlock inserted at the top of the Summary the way loopai inserts the plan's Overview.
+func factsOnlyPRReport(taskBlock string) string {
+	return "# Report: feature\nmeta\n\n## Summary\n" + taskBlock +
+		"- task iterations: 2\n- failed retries: 0\n- external reviewers: 1\n- post-review iterations: 0\n\n" +
+		"## Change scope\n- commits: 1\n\n## Risk\n_assessment unavailable_\n\n" +
+		"## Migrations and operational steps\n_assessment unavailable_\n"
 }
 
 func TestFitPRBody(t *testing.T) {

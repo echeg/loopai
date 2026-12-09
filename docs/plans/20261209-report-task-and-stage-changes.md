@@ -267,37 +267,37 @@
 - [x] run `go test ./pkg/plan/... ./pkg/processor/...` - must pass before task 6
 
 ### Task 6: Render and insert the two blocks
-- [ ] add `renderStageTable(record RunRecord) string` in `pkg/processor`: rows in the order tasks,
+- [x] add `renderStageTable(record RunRecord) string` in `pkg/processor`: rows in the order tasks,
   internal review, reviewers in order of first appearance, post-review; empty string when the record
   has no stage entry; a `(partial)` suffix on the stage name of a `Partial` entry; the `vs tasks`
   column only when no baseline is recorded and the tasks entry added more than 0 lines; with a
   baseline, a line under the table stating the additions and deletions the branch held before
   measurement began
-- [ ] add the insertion step used by `runReport` on both paths: the task block
+- [x] add the insertion step used by `runReport` on both paths: the task block
   (`**Task (from the plan):**`, the overview, `**Result:**`) right after the `## Summary` heading
   and the stage table right after the `## Change scope` heading, located fence-aware; a report
   lacking a heading gets that block skipped with one progress-log line, and an empty overview or an
   empty table inserts nothing
-- [ ] add an exported `processor.SplitReportSummary(body string) (task, result string)` that
+- [x] add an exported `processor.SplitReportSummary(body string) (task, result string)` that
   separates the inserted block from the rest, returning the whole body as `result` when the labels
   are absent
-- [ ] apply `factsOnlySummaryPattern` in `cmd/loopai/pr_body.go` to the `result` part, so a
+- [x] apply `factsOnlySummaryPattern` in `cmd/loopai/pr_body.go` to the `result` part, so a
   facts-only report still selects the legacy PR body
-- [ ] make `reportSummary` in `cmd/loopai/detach_journal.go` cap the `result` part, so the 4 KiB
+- [x] make `reportSummary` in `cmd/loopai/detach_journal.go` cap the `result` part, so the 4 KiB
   outcome summary carries what was delivered rather than the plan text
-- [ ] add a `## Stage changes` block to `renderRunFacts` (the same table), and reword
+- [x] add a `## Stage changes` block to `renderRunFacts` (the same table), and reword
   `pkg/config/defaults/prompts/report.txt`: the Summary must not restate the task and the Change
   scope must not reproduce the stage table, because loopai inserts both; the model may cite the
   stage numbers when summarizing
-- [ ] write tests for `renderStageTable`: full mode with the ratio column, a baseline hiding it, a
+- [x] write tests for `renderStageTable`: full mode with the ratio column, a baseline hiding it, a
   partial entry, no entries, reviewer order, zero-line stages
-- [ ] write tests for insertion on the model-authored path and on `factsOnlyReport`, for a
+- [x] write tests for insertion on the model-authored path and on `factsOnlyReport`, for a
   customized report missing `## Summary` or `## Change scope`, for a heading inside a fenced block,
   and for a plan without `## Overview`
-- [ ] write tests for `SplitReportSummary`, for the PR body choosing the legacy body from a
+- [x] write tests for `SplitReportSummary`, for the PR body choosing the legacy body from a
   facts-only report that carries the task block, and for `reportSummary` returning the result part
-- [ ] confirm `TestSkillContract` passes without `-update`
-- [ ] run `make test` - must pass before task 7
+- [x] confirm `TestSkillContract` passes without `-update`
+- [x] run `make test` - must pass before task 7
 
 ### Task 7: Verify acceptance criteria
 - [ ] verify a full run's report carries the task block under `## Summary` and the stage table

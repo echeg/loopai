@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/umputun/ralphex/pkg/git"
+	"github.com/umputun/ralphex/pkg/processor"
 )
 
 type reportSection struct {
@@ -99,7 +100,9 @@ func reportPRBody(report string, stats git.DiffStats) (full, trimmed string, ok 
 		}
 	}
 	summary, ok := sections["Summary"]
-	if !ok || (factsOnlySummaryPattern.MatchString(summary) && sections["Risk"] == "_assessment unavailable_" &&
+	// the task block loopai inserts from the plan comes first, so the counters are matched on the result
+	_, result := processor.SplitReportSummary(summary)
+	if !ok || (factsOnlySummaryPattern.MatchString(result) && sections["Risk"] == "_assessment unavailable_" &&
 		sections["Migrations and operational steps"] == "_assessment unavailable_") {
 		return "", "", false
 	}

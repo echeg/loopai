@@ -76,3 +76,23 @@ func TestUnclosedFence(t *testing.T) {
 		})
 	}
 }
+
+func TestFencedLines(t *testing.T) {
+	tests := []struct {
+		name  string
+		lines []string
+		want  []bool
+	}{
+		{name: "empty", lines: []string{}, want: []bool{}},
+		{name: "no fence", lines: []string{"## Summary", "text"}, want: []bool{false, false}},
+		{name: "fence with heading inside", lines: []string{"a", "```md", "## Summary", "```", "## Summary"},
+			want: []bool{false, true, true, true, false}},
+		{name: "unclosed fence", lines: []string{"~~~", "## x"}, want: []bool{true, true}},
+		{name: "crlf fence", lines: []string{"```\r", "## x\r", "```\r", "## y\r"}, want: []bool{true, true, true, false}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, FencedLines(tc.lines))
+		})
+	}
+}

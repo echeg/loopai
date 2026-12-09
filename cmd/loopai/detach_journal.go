@@ -278,12 +278,14 @@ func finishEvent(st runs.Status, reason string, exitCode int) runs.Event {
 	return runs.Event{Type: runs.EventFinish, Status: st, Reason: reason, ExitCode: exitCode}
 }
 
-// reportSummary returns the body of a report's first Summary section, cut to the 4 KiB an outcome
-// keeps; a report without one has no summary.
+// reportSummary returns the result part of a report's first Summary section, cut to the 4 KiB an
+// outcome keeps; a report without one has no summary. The task block loopai inserts from the plan
+// is dropped, so the cut keeps what the run delivered rather than the plan text.
 func reportSummary(report string) string {
 	for _, section := range splitReportSections(report) {
 		if section.heading == "Summary" {
-			return runs.CapReportSummary(section.body)
+			_, result := processor.SplitReportSummary(section.body)
+			return runs.CapReportSummary(result)
 		}
 	}
 	return ""

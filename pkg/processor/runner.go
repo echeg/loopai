@@ -699,6 +699,7 @@ func (r *Runner) runReport(ctx context.Context) error {
 	if !ok {
 		report = factsOnlyReport(reportRecord, facts)
 	}
+	report = r.addReportBlocks(report, reportRecord, facts)
 
 	if r.recorder == nil {
 		r.record.Report = report

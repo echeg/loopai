@@ -216,6 +216,13 @@ func renderRunFacts(record RunRecord, facts RunFacts) string {
 	fmt.Fprintf(&b, "\n## Diff totals\n- files: %d\n- additions: %d\n- deletions: %d\n",
 		facts.DiffStats.Files, facts.DiffStats.Additions, facts.DiffStats.Deletions)
 
+	b.WriteString("\n## Stage changes\n")
+	if table := renderStageTable(record); table != "" {
+		b.WriteString(table + "\n")
+	} else {
+		b.WriteString("- not recorded\n")
+	}
+
 	b.WriteString("\n## Commits\n")
 	if len(facts.Commits) == 0 {
 		b.WriteString("- none\n")

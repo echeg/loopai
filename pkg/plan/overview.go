@@ -48,3 +48,14 @@ func UnclosedFence(content string) string {
 	}
 	return ft.open
 }
+
+// FencedLines reports, for each line, whether it opens, closes, or lies inside a fenced code block
+// under the fence rules ParsePlan applies. A trailing CR on a line is ignored.
+func FencedLines(lines []string) []bool {
+	var ft fenceTracker
+	fenced := make([]bool, len(lines))
+	for i, line := range lines {
+		fenced[i] = ft.skip(strings.TrimSuffix(line, "\r"))
+	}
+	return fenced
+}
