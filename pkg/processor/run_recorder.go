@@ -270,13 +270,17 @@ func (r *Runner) resetRunRecord() {
 			r.log.Print("run record: removal failed: %v", err)
 		}
 	}
+	previous := r.record
 	r.record = r.newRunRecord()
 	r.record.Tasks = r.currentTasks
 	r.record.External = cloneExternalRecords(r.currentExternal)
 	r.record.PendingReviewFixes = r.perTaskLeftovers
+	// stage measurements describe the branch, not the invalidated review outcomes
+	carryStageData(&r.record, previous)
 	r.fillRunRecordFields()
-	if r.record.PendingReviewFixes && r.recorder != nil {
-		// the store was just emptied; a process death before the next event must not lose the flag
+	if (r.record.PendingReviewFixes || r.record.hasStageData()) && r.recorder != nil {
+		// the store was just emptied; a process death before the next event must not lose the
+		// flag or the stage measurements
 		r.recorder.save(cloneRunRecord(r.record))
 	}
 }
@@ -296,10 +300,12 @@ func (r *Runner) adoptLoadedRunRecord() {
 		r.recorder.save(cloneRunRecord(r.record))
 		return
 	}
+	previous := r.record
 	r.record = r.newRunRecord()
 	r.record.Tasks = r.currentTasks
 	r.record.External = cloneExternalRecords(r.currentExternal)
 	r.record.PendingReviewFixes = r.perTaskLeftovers
+	carryStageData(&r.record, previous)
 	r.loadedRecord = false
 	r.priorPhaseDurations = nil
 	r.priorValidation = ValidationRunRecord{}
@@ -312,6 +318,8 @@ func (r *Runner) adoptLoadedRunRecord() {
 // reconcileRunRecord keeps only review outcomes backed by honored checkpoints.
 // A changed chain or reset HEAD can invalidate a suffix while retaining internal
 // review or earlier reviewers; stale assessments must not enter the new report.
+// Stage measurements are left alone: they count lines the working tree changed,
+// which stay changed whether or not a checkpoint is honored.
 func reconcileRunRecord(record *RunRecord, resume reviewResume, keys []string) {
 	var external []ExternalReviewerRecord
 	for _, key := range keys[:min(resume.completedReviewers, len(keys))] {

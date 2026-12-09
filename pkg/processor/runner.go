@@ -144,6 +144,9 @@ type Runner struct {
 	checkpoints         ReviewCheckpointStore
 	recordStore         RunRecordStore
 	factsSource         RunFactsSource
+	stageGit            StageGit
+	stageTimeout        time.Duration // overrides stageSnapshotTimeout when positive
+	stageFailureLogged  bool
 	record              RunRecord
 	loadedRecord        bool
 	currentTasks        TaskRunRecord

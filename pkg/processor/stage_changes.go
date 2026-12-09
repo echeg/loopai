@@ -1,8 +1,11 @@
 package processor
 
 import (
+	"context"
+	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	gitpkg "github.com/umputun/ralphex/pkg/git"
 )
@@ -110,4 +113,202 @@ func anySegment(dirs []string, set map[string]bool) bool {
 func isTestFileName(base string) bool {
 	return strings.Contains(base, "_test.") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") ||
 		strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "Tests.cs") || strings.HasSuffix(base, "Test.cs")
+}
+
+// StageGit takes the working-tree snapshots that attribute changed lines to the stages of a run.
+type StageGit interface {
+	WorkingTreeSnapshotContext(ctx context.Context) (string, error)
+	TreeNumstatContext(ctx context.Context, from, to string) ([]gitpkg.FileStat, error)
+}
+
+// stageSnapshotTimeout bounds one stage change: the snapshot and the numstat that follows it.
+const stageSnapshotTimeout = 2 * time.Minute
+
+// SetStageGit configures per-stage change measurement. a nil source turns every stage change into
+// a no-op, so the report carries no stage table.
+func (r *Runner) SetStageGit(g StageGit) {
+	r.stageGit = g
+}
+
+// openStage attributes the working-tree changes since the open stage's snapshot to that stage and
+// opens the named one. it is best-effort: a Git failure marks the affected stage partial and never
+// reaches the caller.
+func (r *Runner) openStage(ctx context.Context, stage string) {
+	r.moveStageCursor(ctx, stage)
+}
+
+// closeStage attributes the changes of the open stage and leaves no stage open, so later changes,
+// such as the base merged by finalize, belong to no stage.
+func (r *Runner) closeStage(ctx context.Context) {
+	r.moveStageCursor(ctx, "")
+}
+
+// moveStageCursor implements openStage and closeStage; next is empty for a close.
+func (r *Runner) moveStageCursor(ctx context.Context, next string) {
+	if r.stageGit == nil || ctx.Err() != nil {
+		return
+	}
+	cursor, firstOpen := r.stageCursorState()
+	if cursor == nil && next == "" {
+		return
+	}
+
+	opCtx, cancel := context.WithTimeout(ctx, r.stageOpTimeout())
+	defer cancel()
+
+	var failures []error
+	baseline := r.firstStageBaseline(next != "" && firstOpen, &failures)
+
+	tree, snapErr := r.stageGit.WorkingTreeSnapshotContext(opCtx)
+	if snapErr != nil && ctx.Err() != nil {
+		// the run is stopping: keep the cursor, so a resumed invocation attributes this stage whole
+		return
+	}
+	if snapErr != nil {
+		failures = append(failures, fmt.Errorf("snapshot: %w", snapErr))
+	}
+
+	stats, outgoingPartial, err := r.measureOutgoingStage(opCtx, cursor, tree, snapErr != nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		failures = append(failures, err)
+	}
+
+	r.updateStageRecord(func(record *RunRecord) {
+		if baseline != nil && record.StageBaseline == nil {
+			record.StageBaseline = baseline
+		}
+		if cursor != nil {
+			entry := stageEntry(&record.Stages, cursor.Stage)
+			entry.addFileStats(stats)
+			entry.Partial = entry.Partial || outgoingPartial
+		}
+		if next == "" {
+			record.StageCursor = nil
+			return
+		}
+		// a failed snapshot leaves the new stage without a tree: it is measured as partial when it ends
+		record.StageCursor = &StageCursor{Stage: next, Tree: tree}
+		entry := stageEntry(&record.Stages, next)
+		entry.Partial = entry.Partial || snapErr != nil
+	})
+
+	for _, err := range failures {
+		r.logStageFailure(err)
+	}
+}
+
+// firstStageBaseline measures the baseline when wanted, appending a failure to failures.
+func (r *Runner) firstStageBaseline(wanted bool, failures *[]error) *StageBaseline {
+	if !wanted {
+		return nil
+	}
+	measured, found, err := r.measureStageBaseline()
+	if err != nil {
+		*failures = append(*failures, fmt.Errorf("baseline: %w", err))
+	}
+	if !found {
+		return nil
+	}
+	return &measured
+}
+
+// measureOutgoingStage diffs the open stage's tree against the new snapshot. partial is true when
+// the stage cannot be measured: the new snapshot failed, the stage's own opening snapshot failed
+// (reported then), or the numstat failed, which is the only case returning an error.
+func (r *Runner) measureOutgoingStage(ctx context.Context, cursor *StageCursor, tree string,
+	snapshotFailed bool) (stats []gitpkg.FileStat, partial bool, err error) {
+	switch {
+	case cursor == nil:
+		return nil, false, nil
+	case snapshotFailed, cursor.Tree == "":
+		return nil, true, nil
+	}
+	stats, err = r.stageGit.TreeNumstatContext(ctx, cursor.Tree, tree)
+	if err != nil {
+		return nil, true, fmt.Errorf("numstat %s: %w", cursor.Stage, err)
+	}
+	return stats, false, nil
+}
+
+// stageCursorState returns a copy of the open stage and whether the record holds no stage data yet.
+func (r *Runner) stageCursorState() (*StageCursor, bool) {
+	if r.recorder != nil {
+		r.recorder.mu.Lock()
+		defer r.recorder.mu.Unlock()
+	}
+	var cursor *StageCursor
+	if r.record.StageCursor != nil {
+		copied := *r.record.StageCursor
+		cursor = &copied
+	}
+	firstOpen := cursor == nil && len(r.record.Stages) == 0 && r.record.StageBaseline == nil
+	return cursor, firstOpen
+}
+
+// measureStageBaseline returns the branch diff present before measurement began; found is false
+// when the branch held no changes yet or no fact source is configured.
+func (r *Runner) measureStageBaseline() (baseline StageBaseline, found bool, err error) {
+	if r.factsSource == nil {
+		return StageBaseline{}, false, nil
+	}
+	stats, err := r.factsSource.DiffStats(r.DiffBase())
+	if err != nil {
+		return StageBaseline{}, false, fmt.Errorf("diff stats: %w", err)
+	}
+	if stats.Additions+stats.Deletions <= 0 {
+		return StageBaseline{}, false, nil
+	}
+	return StageBaseline{Additions: stats.Additions, Deletions: stats.Deletions}, true, nil
+}
+
+func (r *Runner) updateStageRecord(mutate func(*RunRecord)) {
+	if r.recorder == nil {
+		mutate(&r.record)
+		return
+	}
+	r.recorder.update(mutate)
+}
+
+func (r *Runner) stageOpTimeout() time.Duration {
+	if r.stageTimeout > 0 {
+		return r.stageTimeout
+	}
+	return stageSnapshotTimeout
+}
+
+// logStageFailure reports the first stage measurement failure of a run; later ones only mark
+// their stages partial.
+func (r *Runner) logStageFailure(err error) {
+	if r.stageFailureLogged {
+		return
+	}
+	r.stageFailureLogged = true
+	r.log.Print("stage changes: %v; the report's stage table is partial", err)
+}
+
+// stageEntry returns the stage's entry, appending an empty one on first use, so entries keep the
+// order in which stages first opened.
+func stageEntry(stages *[]StageChange, stage string) *StageChange {
+	for i := range *stages {
+		if (*stages)[i].Stage == stage {
+			return &(*stages)[i]
+		}
+	}
+	*stages = append(*stages, StageChange{Stage: stage})
+	return &(*stages)[len(*stages)-1]
+}
+
+// hasStageData reports whether the record carries any stage measurement worth persisting.
+func (record RunRecord) hasStageData() bool {
+	return len(record.Stages) > 0 || record.StageCursor != nil || record.StageBaseline != nil
+}
+
+// carryStageData copies the stage fields of one record into another, deep, so a rebuilt record
+// keeps every stage measured before the rebuild.
+func carryStageData(dst *RunRecord, src RunRecord) {
+	cloned := cloneRunRecord(RunRecord{Stages: src.Stages, StageCursor: src.StageCursor, StageBaseline: src.StageBaseline})
+	dst.Stages, dst.StageCursor, dst.StageBaseline = cloned.Stages, cloned.StageCursor, cloned.StageBaseline
 }

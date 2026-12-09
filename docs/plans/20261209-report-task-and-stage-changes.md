@@ -199,30 +199,30 @@
 - [x] run `go test ./pkg/processor/...` - must pass before task 3
 
 ### Task 3: Stage cursor in the runner
-- [ ] define the consumer interface `StageGit` in `pkg/processor` (`WorkingTreeSnapshotContext`,
+- [x] define the consumer interface `StageGit` in `pkg/processor` (`WorkingTreeSnapshotContext`,
   `TreeNumstatContext`) and add `Runner.SetStageGit`; a nil source makes every stage call a no-op
-- [ ] add `Runner.openStage(ctx, stage)`: take a snapshot, and when a cursor with a tree exists,
+- [x] add `Runner.openStage(ctx, stage)`: take a snapshot, and when a cursor with a tree exists,
   numstat cursor tree to the new tree and add the result to the cursor's stage; then set the cursor
   to the new stage and tree, and save the record through the recorder
-- [ ] add `Runner.closeStage(ctx)`: the same attribution, then clear the cursor
-- [ ] bound each stage operation by its own timeout (`stageSnapshotTimeout`, 2 minutes) derived
+- [x] add `Runner.closeStage(ctx)`: the same attribution, then clear the cursor
+- [x] bound each stage operation by its own timeout (`stageSnapshotTimeout`, 2 minutes) derived
   from the run context; on any error or timeout set `Partial` on the affected stage, log one
   progress-log line per run, keep the new cursor only when its snapshot succeeded, and return
   nothing to the caller, so a failure cannot change the run's outcome
-- [ ] record `StageBaseline` once, on the first `openStage` of a record that has no stage data and no
+- [x] record `StageBaseline` once, on the first `openStage` of a record that has no stage data and no
   cursor: `factsSource.DiffStats(r.DiffBase())`, stored only when additions plus deletions is above 0
-- [ ] carry `Stages`, `StageCursor`, and `StageBaseline` across `resetRunRecord`,
+- [x] carry `Stages`, `StageCursor`, and `StageBaseline` across `resetRunRecord`,
   `adoptLoadedRunRecord` (both branches), and the stored-record branches of `startRunRecord`; make
   `reconcileRunRecord` leave them alone
-- [ ] write tests with a fake `StageGit`: attribution to the outgoing stage, repeated stages summing
+- [x] write tests with a fake `StageGit`: attribution to the outgoing stage, repeated stages summing
   into one entry, `closeStage` clearing the cursor, a nil source doing nothing
-- [ ] write tests for the failure paths: snapshot error, numstat error, timeout - `Partial` is set,
+- [x] write tests for the failure paths: snapshot error, numstat error, timeout - `Partial` is set,
   the run continues, and the log line appears once
-- [ ] write tests that the three fields survive `resetRunRecord`, a resumed `ModeFull` record, and a
+- [x] write tests that the three fields survive `resetRunRecord`, a resumed `ModeFull` record, and a
   reconciled review resume that drops reviewer records
-- [ ] write tests for the baseline: empty branch diff stores none, a non-empty one is stored once
+- [x] write tests for the baseline: empty branch diff stores none, a non-empty one is stored once
   and never overwritten by a later stage
-- [ ] run `go test ./pkg/processor/...` - must pass before task 4
+- [x] run `go test ./pkg/processor/...` - must pass before task 4
 
 ### Task 4: Wire the stage change points
 - [ ] add `OnReviewerStart func(ctx context.Context, reviewer ExternalReviewer, label string)` to
