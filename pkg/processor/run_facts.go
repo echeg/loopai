@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gitpkg "github.com/umputun/ralphex/pkg/git"
 	"github.com/umputun/ralphex/pkg/plan"
@@ -36,7 +37,13 @@ type RunFacts struct {
 	Backlog            []BacklogFile       `json:"backlog"`
 	ValidationCommands []string            `json:"validation_commands"`
 	Drift              plan.Drift          `json:"drift"`
+	// TaskOverview is the plan's `## Overview` body, bounded by boundTaskOverview; empty when the
+	// plan has no such section or cannot be read.
+	TaskOverview string `json:"task_overview,omitempty"`
 }
+
+// taskOverviewRuneCap bounds the plan overview copied into the report.
+const taskOverviewRuneCap = 4000
 
 // SetRunFactsSource configures deterministic repository fact collection.
 func (r *Runner) SetRunFactsSource(source RunFactsSource) {
@@ -68,6 +75,7 @@ func (r *Runner) collectRunFacts(ctx context.Context) RunFacts {
 		r.logRunFactsError("plan drift", err)
 	} else {
 		facts.Drift = plan.ExtractDrift(string(content))
+		facts.TaskOverview = boundTaskOverview(plan.Overview(string(content)))
 	}
 
 	backlog, err := collectBacklogFiles(facts.Files, r.backlogDir())
@@ -76,6 +84,29 @@ func (r *Runner) collectRunFacts(ctx context.Context) RunFacts {
 	}
 	facts.Backlog = backlog
 	return facts
+}
+
+// boundTaskOverview caps the overview at taskOverviewRuneCap runes on a rune boundary, appending
+// truncatedRecordMarker when it cuts, and closes a fenced block left open, whether by the cut or by
+// the plan itself, so the overview cannot swallow the report sections inserted after it.
+func boundTaskOverview(overview string) string {
+	truncated := false
+	if utf8.RuneCountInString(overview) > taskOverviewRuneCap {
+		cut, runes := 0, 0
+		for cut < len(overview) && runes < taskOverviewRuneCap {
+			_, size := utf8.DecodeRuneInString(overview[cut:])
+			cut += size
+			runes++
+		}
+		overview, truncated = overview[:cut], true
+	}
+	if fence := plan.UnclosedFence(overview); fence != "" {
+		overview = strings.TrimSuffix(overview, "\n") + "\n" + fence
+	}
+	if truncated {
+		overview += truncatedRecordMarker
+	}
+	return overview
 }
 
 func (r *Runner) collectRepositoryFacts(facts *RunFacts) {

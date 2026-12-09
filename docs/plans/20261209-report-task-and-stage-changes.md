@@ -251,20 +251,20 @@
 - [x] run `go test ./pkg/processor/... ./cmd/loopai/...` - must pass before task 5
 
 ### Task 5: Plan overview as a report fact
-- [ ] add `plan.Overview(content string) string` in `pkg/plan`: the body of the first `## Overview`
+- [x] add `plan.Overview(content string) string` in `pkg/plan`: the body of the first `## Overview`
   section, ended by the next level-two heading under the rules `ParsePlan` uses for a section end,
   with fenced blocks skipped by `fenceTracker`; trimmed, empty when the section is absent
-- [ ] add `TaskOverview string` to `RunFacts` and fill it in `collectRunFacts` from the plan content
+- [x] add `TaskOverview string` to `RunFacts` and fill it in `collectRunFacts` from the plan content
   already read there
-- [ ] bound it to `taskOverviewRuneCap` (4000 runes) on a rune boundary with the existing
+- [x] bound it to `taskOverviewRuneCap` (4000 runes) on a rune boundary with the existing
   `truncatedRecordMarker`; when the cut lands inside a fenced block, close that fence so the text
   cannot swallow the report sections that follow it
-- [ ] write tests for `plan.Overview`: a normal plan, no `## Overview`, the section last in the
+- [x] write tests for `plan.Overview`: a normal plan, no `## Overview`, the section last in the
   file, a `## ` line inside a fenced block that must not end the section, CRLF input
-- [ ] write tests for the cap: under the limit unchanged, over the limit cut with the marker, a cut
+- [x] write tests for the cap: under the limit unchanged, over the limit cut with the marker, a cut
   inside a fence yields balanced fences
-- [ ] write a test that an unreadable or missing plan leaves `TaskOverview` empty without an error
-- [ ] run `go test ./pkg/plan/... ./pkg/processor/...` - must pass before task 6
+- [x] write a test that an unreadable or missing plan leaves `TaskOverview` empty without an error
+- [x] run `go test ./pkg/plan/... ./pkg/processor/...` - must pass before task 6
 
 ### Task 6: Render and insert the two blocks
 - [ ] add `renderStageTable(record RunRecord) string` in `pkg/processor`: rows in the order tasks,
