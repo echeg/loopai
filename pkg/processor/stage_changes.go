@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -138,49 +140,41 @@ func (r *Runner) SetStageGit(g StageGit) {
 }
 
 // openStage attributes the working-tree changes since the open stage's snapshot to that stage and
-// opens the named one. it is best-effort: a Git failure marks the affected stage partial and never
-// reaches the caller.
+// opens the named one; an empty stage only closes the open one. It is best-effort: a Git failure
+// marks the affected stage partial and never reaches the caller.
 func (r *Runner) openStage(ctx context.Context, stage string) {
-	r.moveStageCursor(ctx, stage)
-}
-
-// closeStage attributes the changes of the open stage and leaves no stage open, so later changes,
-// such as the base merged by finalize, belong to no stage.
-func (r *Runner) closeStage(ctx context.Context) {
-	r.moveStageCursor(ctx, "")
-}
-
-// moveStageCursor implements openStage and closeStage; next is empty for a close.
-func (r *Runner) moveStageCursor(ctx context.Context, next string) {
 	if r.stageGit == nil || ctx.Err() != nil {
 		return
 	}
 	cursor, firstOpen := r.stageCursorState()
-	if cursor == nil && next == "" {
+	if cursor == nil && stage == "" {
 		return
 	}
 
 	opCtx, cancel := context.WithTimeout(ctx, r.stageOpTimeout())
 	defer cancel()
 
-	var failures []error
-	baseline := r.firstStageBaseline(next != "" && firstOpen, &failures)
+	var baseline *StageBaseline
+	if stage != "" && firstOpen {
+		baseline = r.stageBaseline()
+	}
 
 	tree, snapErr := r.stageGit.WorkingTreeSnapshotContext(opCtx)
-	if snapErr != nil && ctx.Err() != nil {
-		// the run is stopping: keep the cursor, so a resumed invocation attributes this stage whole
-		return
-	}
 	if snapErr != nil {
-		failures = append(failures, fmt.Errorf("snapshot: %w", snapErr))
+		if ctx.Err() != nil {
+			// the run is stopping: keep the cursor, so a resumed invocation attributes this stage whole
+			return
+		}
+		r.logStageFailure(fmt.Errorf("snapshot: %w", snapErr))
+		tree = "" // the new stage gets no tree: it is measured as partial when it ends
 	}
 
-	stats, outgoingPartial, err := r.measureOutgoingStage(opCtx, cursor, tree, snapErr != nil)
+	stats, outgoingPartial, err := r.measureOutgoingStage(opCtx, cursor, tree)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		failures = append(failures, err)
+		r.logStageFailure(err)
 	}
 
 	r.updateStageRecord(func(record *RunRecord) {
@@ -192,45 +186,31 @@ func (r *Runner) moveStageCursor(ctx context.Context, next string) {
 			entry.addFileStats(stats)
 			entry.Partial = entry.Partial || outgoingPartial
 		}
-		if next == "" {
+		if stage == "" {
 			record.StageCursor = nil
 			return
 		}
-		// a failed snapshot leaves the new stage without a tree: it is measured as partial when it ends
-		record.StageCursor = &StageCursor{Stage: next, Tree: tree}
-		entry := stageEntry(&record.Stages, next)
-		entry.Partial = entry.Partial || snapErr != nil
+		record.StageCursor = &StageCursor{Stage: stage, Tree: tree}
+		entry := stageEntry(&record.Stages, stage)
+		entry.Partial = entry.Partial || tree == ""
 	})
-
-	for _, err := range failures {
-		r.logStageFailure(err)
-	}
 }
 
-// firstStageBaseline measures the baseline when wanted, appending a failure to failures.
-func (r *Runner) firstStageBaseline(wanted bool, failures *[]error) *StageBaseline {
-	if !wanted {
-		return nil
-	}
-	measured, found, err := r.measureStageBaseline()
-	if err != nil {
-		*failures = append(*failures, fmt.Errorf("baseline: %w", err))
-	}
-	if !found {
-		return nil
-	}
-	return &measured
+// closeStage attributes the changes of the open stage and leaves no stage open, so later changes,
+// such as the base merged by finalize, belong to no stage.
+func (r *Runner) closeStage(ctx context.Context) {
+	r.openStage(ctx, "")
 }
 
 // measureOutgoingStage diffs the open stage's tree against the new snapshot. partial is true when
-// the stage cannot be measured: the new snapshot failed, the stage's own opening snapshot failed
-// (reported then), or the numstat failed, which is the only case returning an error.
-func (r *Runner) measureOutgoingStage(ctx context.Context, cursor *StageCursor, tree string,
-	snapshotFailed bool) (stats []gitpkg.FileStat, partial bool, err error) {
+// the stage cannot be measured: the new snapshot failed (tree is empty), the stage's own opening
+// snapshot failed (reported then), or the numstat failed, which is the only case returning an error.
+func (r *Runner) measureOutgoingStage(ctx context.Context, cursor *StageCursor,
+	tree string) (stats []gitpkg.FileStat, partial bool, err error) {
 	switch {
 	case cursor == nil:
 		return nil, false, nil
-	case snapshotFailed, cursor.Tree == "":
+	case tree == "", cursor.Tree == "":
 		return nil, true, nil
 	}
 	stats, err = r.stageGit.TreeNumstatContext(ctx, cursor.Tree, tree)
@@ -251,24 +231,52 @@ func (r *Runner) stageCursorState() (*StageCursor, bool) {
 		copied := *r.record.StageCursor
 		cursor = &copied
 	}
-	firstOpen := cursor == nil && len(r.record.Stages) == 0 && r.record.StageBaseline == nil
-	return cursor, firstOpen
+	return cursor, !r.record.hasStageData()
 }
 
-// measureStageBaseline returns the branch diff present before measurement began; found is false
-// when the branch held no changes yet or no fact source is configured.
-func (r *Runner) measureStageBaseline() (baseline StageBaseline, found bool, err error) {
+// stageBaseline returns the branch diff present before measurement began, or nil when no fact
+// source is configured, the branch held no changes yet, or its only changes are plan files: loopai
+// commits an uncommitted plan on the new branch before the run starts, and those lines are no work
+// the tasks row could be compared with. A failure is logged and records no baseline.
+func (r *Runner) stageBaseline() *StageBaseline {
 	if r.factsSource == nil {
-		return StageBaseline{}, false, nil
+		return nil
 	}
-	stats, err := r.factsSource.DiffStats(r.DiffBase())
+	base := r.DiffBase()
+	stats, err := r.factsSource.DiffStats(base)
 	if err != nil {
-		return StageBaseline{}, false, fmt.Errorf("diff stats: %w", err)
+		r.logStageFailure(fmt.Errorf("baseline: diff stats: %w", err))
+		return nil
 	}
 	if stats.Additions+stats.Deletions <= 0 {
-		return StageBaseline{}, false, nil
+		return nil
 	}
-	return StageBaseline{Additions: stats.Additions, Deletions: stats.Deletions}, true, nil
+	changes, err := r.factsSource.DiffNameStatus(base)
+	if err != nil {
+		r.logStageFailure(fmt.Errorf("baseline: diff name-status: %w", err))
+		return nil
+	}
+	if !slices.ContainsFunc(changes, func(change gitpkg.FileChange) bool { return !r.isPlanPath(change.Path) }) {
+		return nil
+	}
+	return &StageBaseline{Additions: stats.Additions, Deletions: stats.Deletions}
+}
+
+// isPlanPath reports whether a Git-printed, repository-relative path is the run's plan file or a
+// Markdown file directly in the plans directory, such as the other plans of a chain committed
+// together with the first one.
+func (r *Runner) isPlanPath(p string) bool {
+	if r.cfg.PlanFile != "" {
+		planFile := filepath.ToSlash(filepath.Clean(r.cfg.PlanFile))
+		if planFile == p || strings.HasSuffix(planFile, "/"+p) {
+			return true
+		}
+	}
+	plansDir := "docs/plans"
+	if r.cfg.AppConfig != nil && r.cfg.AppConfig.PlansDir != "" {
+		plansDir = r.cfg.AppConfig.PlansDir
+	}
+	return path.Dir(p) == path.Clean(filepath.ToSlash(plansDir)) && strings.EqualFold(path.Ext(p), ".md")
 }
 
 func (r *Runner) updateStageRecord(mutate func(*RunRecord)) {
@@ -313,9 +321,8 @@ func (record RunRecord) hasStageData() bool {
 	return len(record.Stages) > 0 || record.StageCursor != nil || record.StageBaseline != nil
 }
 
-// carryStageData copies the stage fields of one record into another, deep, so a rebuilt record
-// keeps every stage measured before the rebuild.
+// carryStageData copies the stage fields of a record being replaced into its replacement, so a
+// rebuilt record keeps every stage measured before the rebuild.
 func carryStageData(dst *RunRecord, src RunRecord) {
-	cloned := cloneRunRecord(RunRecord{Stages: src.Stages, StageCursor: src.StageCursor, StageBaseline: src.StageBaseline})
-	dst.Stages, dst.StageCursor, dst.StageBaseline = cloned.Stages, cloned.StageCursor, cloned.StageBaseline
+	dst.Stages, dst.StageCursor, dst.StageBaseline = src.Stages, src.StageCursor, src.StageBaseline
 }

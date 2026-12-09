@@ -788,7 +788,7 @@ only when it will run. The journal `Snapshot` treats an external review block en
 phase as a per-task block that leaves the stages alone, so the Mode 2 plan view does not complete the
 Review stage early.
 
-Completion reporting is split between durable fact collection and model assessment. `processor.RunRecord` is the persisted run-level model; `phase.RunRecorder`, supplied through `phase.Deps`, lets task, internal-review, external-review, and post-review phases record events without depending on the processor store. `Runner` owns the concrete recorder and saves `.loopai/progress/<progress-log-stem>.run.json` atomically with mode `0600` after each event. The record captures phase/task counts and timings plus bounded reviewer/evaluator text; repository facts such as commits, name-status, diff totals, backlog entries, validation commands, and plan drift are collected separately at report time. `Runner.SetRunTimingsSource` reads non-finalizing `SectionTimer` and `ValidationTimer` snapshots at recorded events and before reporting; resumed records add prior measurements once. The report uses a finish timestamp captured before model assessment, while the final persisted record timestamp includes the report phase. Sidecar creation uses exclusive creation so existing files and symlink targets are never overwritten.
+Completion reporting is split between durable fact collection and model assessment. `processor.RunRecord` is the persisted run-level model; `phase.RunRecorder`, supplied through `phase.Deps`, lets task, internal-review, external-review, and post-review phases record events without depending on the processor store. `Runner` owns the concrete recorder and saves `.loopai/progress/<progress-log-stem>.run.json` atomically with mode `0600` after each event. The record captures phase/task counts and timings, bounded reviewer/evaluator text, and the per-stage line counts measured during the run (see the stage-table paragraph below); repository facts such as commits, name-status, diff totals, backlog entries, validation commands, and plan drift are collected separately at report time. `Runner.SetRunTimingsSource` reads non-finalizing `SectionTimer` and `ValidationTimer` snapshots at recorded events and before reporting; resumed records add prior measurements once. The report uses a finish timestamp captured before model assessment, while the final persisted record timestamp includes the report phase. Sidecar creation uses exclusive creation so existing files and symlink targets are never overwritten.
 
 Every plan-archive commit is pathspec-restricted: `MovePlanToCompleted` commits through
 `commitFiles` over the destination plus, when `git mv` staged it, the source deletion, and the
@@ -915,9 +915,14 @@ skipped with one progress-log line, and an empty overview or stage table inserts
 `sectionHeaderPattern` with fenced lines skipped) capped by `boundTaskOverview` at
 `taskOverviewRuneCap` (4000 runes) with `truncatedRecordMarker`, closing any fence left open, by the
 cut or by the plan itself, through `plan.UnclosedFence` so the overview cannot swallow the sections
-after it. Consumers that
+after it. That closer repeats the opener's own indentation: at column 0 it would end a list item the
+fence belongs to, and `pr_body.go`'s `reportFencePattern`, like CommonMark, ignores a fence indented
+4 or more columns, so it would read a column-0 closer as a new opener and fold every later section
+into Summary. Consumers that
 read the Summary go through the exported seam `processor.SplitReportSummary`, which returns the
-task block and the result, or the whole body as result when the labels are absent:
+task block and the result, or the whole body as result when the labels are absent; it splits at the
+first unfenced `**Result:**` line, so `renderTaskBlock` rewrites an overview line reading exactly
+like that label to `__Result:__`, which renders the same:
 `reportPRBody` matches `factsOnlySummaryPattern` (anchored at `^- task iterations:`) on the result,
 since the task block now precedes the facts-only counters and would otherwise make a facts-only
 report select the report-backed PR body, and `reportSummary` (`detach_journal.go`) caps the result
@@ -933,8 +938,8 @@ takes `git.Service.WorkingTreeSnapshotContext` (a temp-index `add -A` tree with
 `loopaiRuntimePaths()` reset, built by the helper `writeWorkingTreeTree` it shares with
 `mergeWorkingTreeWouldConflict`, so the real index, tree, and refs stay untouched), diffs the
 cursor's tree to it with `TreeNumstatContext` (`diff --numstat -z -M`, a rename under its new path,
-a binary 0/0), adds the result to the outgoing stage, and moves the cursor; `closeStage` does the
-same and clears it. Snapshots and not boundary HEADs, because the external evaluator commits only
+a binary 0/0), adds the result to the outgoing stage, and moves the cursor; `closeStage` is
+`openStage` with an empty stage, which clears it. Snapshots and not boundary HEADs, because the external evaluator commits only
 on `EXTERNAL_REVIEW_DONE`: a loop ended by iteration cap or stalemate leaves its fixes uncommitted
 for post-review's `commitPrefix`, and a commit-based row would read 0 in exactly the runaway case the
 table exists for. Numbers are stored when measured and never recomputed at report time. The change
@@ -948,11 +953,17 @@ one entry each. `runFinalize` calls `closeStage` first: the base it merges is no
 which is why finalize is not a row. `ModeTasksOnly` opens no stage. Each move is bounded by
 `stageSnapshotTimeout` (2 minutes) and is best-effort like the cmux and Orca reporters: a Git error
 or timeout marks the affected stage `Partial`, logs one progress-log line per run
-(`stageFailureLogged`), keeps the new cursor only with its tree, and returns nothing, while a
-canceled run context keeps the cursor untouched so a resumed invocation attributes the stage whole.
+(`stageFailureLogged`), and returns nothing; a failed snapshot still moves the cursor, with an
+empty tree, and marks the new stage `Partial` at once, since its end cannot be measured. A canceled
+run context instead keeps the cursor untouched so a resumed invocation attributes the stage whole.
 A stored cursor whose tree was pruned fails the numstat and lands on the same partial path.
 `StageBaseline` is recorded once, on the first open of a record with no stage data, from
-`factsSource.DiffStats(r.DiffBase())` and only when it is non-zero; with it `renderStageTable` drops
+`factsSource.DiffStats(r.DiffBase())` and only when it is non-zero and `DiffNameStatus` lists a path
+`isPlanPath` does not claim (the run's plan file, matched by repository-relative suffix, or a
+Markdown file directly in the plans directory): `CreateBranchForPlan` and
+`commitPreparedWorktreePlans` commit an uncommitted plan, and a chain's first plan commits every
+chain plan, before the runner starts, so a plan-only difference would otherwise hide the column on
+an ordinary fresh run. With a baseline `renderStageTable` drops
 the `vs tasks` column and states the pre-existing size under the table instead, since the tasks row
 is then not the whole work it would be compared with. The three fields describe the branch rather
 than review outcomes, so `resetRunRecord` and both branches of `adoptLoadedRunRecord` copy them

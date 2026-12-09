@@ -100,8 +100,8 @@ func boundTaskOverview(overview string) string {
 		}
 		overview, truncated = overview[:cut], true
 	}
-	if fence := plan.UnclosedFence(overview); fence != "" {
-		overview = strings.TrimSuffix(overview, "\n") + "\n" + fence
+	if closer := plan.UnclosedFence(overview); closer != "" {
+		overview = strings.TrimSuffix(overview, "\n") + "\n" + closer
 	}
 	if truncated {
 		overview += truncatedRecordMarker

@@ -97,13 +97,26 @@ func stageRatio(row StageChange, tasksAdded int) string {
 	return fmt.Sprintf("+%d%%", int(math.Round(float64(row.Added())*100/float64(tasksAdded))))
 }
 
+// reportResultLabelInPlan is how an overview line reading exactly like the result label is
+// rewritten: underscores render the same bold text, and SplitReportSummary no longer splits there.
+const reportResultLabelInPlan = "__Result:__"
+
 // renderTaskBlock renders the plan overview under the task label, followed by the result label the
-// section's existing body continues under; empty when the plan has no overview.
+// section's existing body continues under; empty when the plan has no overview. An unfenced overview
+// line that reads exactly like the result label is rewritten, so the only such line is loopai's own.
 func renderTaskBlock(overview string) string {
-	if strings.TrimSpace(overview) == "" {
+	overview = strings.TrimSpace(overview)
+	if overview == "" {
 		return ""
 	}
-	return reportTaskLabel + "\n\n" + strings.TrimSpace(overview) + "\n\n" + reportResultLabel
+	lines := strings.Split(overview, "\n")
+	fenced := plan.FencedLines(lines)
+	for i, line := range lines {
+		if !fenced[i] && strings.TrimSpace(line) == reportResultLabel {
+			lines[i] = strings.Replace(line, reportResultLabel, reportResultLabelInPlan, 1)
+		}
+	}
+	return reportTaskLabel + "\n\n" + strings.Join(lines, "\n") + "\n\n" + reportResultLabel
 }
 
 // insertReportBlocks places the task block at the top of the report's Summary section and the

@@ -178,6 +178,17 @@ func TestRenderTaskBlock(t *testing.T) {
 	assert.Equal(t, "**Task (from the plan):**\n\nDo it.\n\n**Result:**", renderTaskBlock("\nDo it.\n"))
 }
 
+func TestRenderTaskBlock_PlanResultLabel(t *testing.T) {
+	overview := "Goal.\n\n**Result:**\n\n  **Result:**  \n- **Result:** inline stays\n```md\n**Result:**\n```"
+	block := renderTaskBlock(overview)
+	assert.Equal(t, "**Task (from the plan):**\n\nGoal.\n\n__Result:__\n\n  __Result:__  \n- **Result:** inline stays\n"+
+		"```md\n**Result:**\n```\n\n**Result:**", block, "only unfenced label lines are rewritten")
+
+	task, result := SplitReportSummary(block + "\n\nDelivered it.")
+	assert.Equal(t, strings.TrimPrefix(strings.TrimSuffix(block, "\n\n**Result:**"), "**Task (from the plan):**\n\n"), task)
+	assert.Equal(t, "Delivered it.", result, "the split happens at loopai's label, not the plan's")
+}
+
 func TestSplitReportSummary(t *testing.T) {
 	tests := []struct {
 		name       string

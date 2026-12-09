@@ -242,6 +242,14 @@ func TestBoundTaskOverview(t *testing.T) {
 		assert.Equal(t, taskOverviewRuneCap, utf8.RuneCountInString(strings.TrimSuffix(got, "\n```"+truncatedRecordMarker)))
 	})
 
+	t.Run("cut inside an indented fence closes it at the opener's indentation", func(t *testing.T) {
+		head := "- run:\n    ```sh\n"
+		overview := head + strings.Repeat("z", taskOverviewRuneCap) + "\n    ```\nafter"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasSuffix(got, "z\n    ```"+truncatedRecordMarker), got)
+		assert.Empty(t, plan.UnclosedFence(strings.TrimSuffix(got, truncatedRecordMarker)))
+	})
+
 	t.Run("cut at a line end inside a tilde fence adds no blank line", func(t *testing.T) {
 		body := strings.Repeat("y", taskOverviewRuneCap-len("~~~~\n")-1) + "\n"
 		overview := "~~~~\n" + body + "more\n~~~~"

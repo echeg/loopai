@@ -671,7 +671,7 @@ facts-only fallback alike, inside the existing sections so the heading list abov
   | post-review | +0 | +0 | +0 | +0 | +0 | -0 | +0% |
   ```
 
-  Rows are the task phase, the first internal review, one row per external reviewer (named
+  Rows are the task phase, the internal review, one row per external reviewer (named
   `<provider>:<model spec>`, in chain order), and the post-review loop; a stage the run did not
   execute has no row. With `review_cadence = task`, every per-task review block adds to its
   reviewer's row and every task segment to the `tasks` row. The four category columns count added
@@ -693,10 +693,20 @@ stored in the run record as they are measured, so a resumed run continues the sa
 need not add up to the whole-branch diff: a line a task added and a review rewrote counts in both
 rows. When the branch already differed from its base before measurement began, as on a resumed
 branch or a worktree cut from a feature branch, the `vs tasks` column is left out and a line under
-the table states that earlier size. Measurement is best-effort: a Git failure marks the affected
+the table states that earlier size. Plan files do not count as such a difference: the run's own
+plan, which loopai commits on the new branch before the tasks start when it was uncommitted, and
+the other Markdown files directly in the plans directory. `--review` and `--external-only` have no
+`tasks` row, so their table never has the column and states the reviewed branch's size under it.
+Measurement is best-effort: a Git failure marks the affected
 stage `(partial)`, meaning its row undercounts, logs one progress-log line, and never changes the
 run's outcome. In `--review` and `--external-only`, which run in your own checkout, files that were
 already dirty cancel out unless the run edits them.
+
+A `report.txt` customized in `.loopai/prompts/` or `~/.config/loopai/prompts/` before these blocks
+existed still gets them, but lacks the instructions not to restate the task or copy the table, so
+the report may show either twice. A customized report without a `## Summary` or `## Change scope`
+heading gets no block there, and the progress log notes it. Refresh such a copy from
+`loopai --dump-defaults` or with `/loopai-update`.
 
 During a full run that archives its plan, the report is written beside it as
 `docs/plans/completed/<stem>.report.md`. The plan and report are committed together. For a
@@ -962,13 +972,15 @@ and keeps the feature branch and worktree. Commit intended changes before
 running `--pr`. Each command clears the completion pill only after it succeeds, so a
 failed close-out remains visible.
 
-For `--pr` and `finalize = pr|merge`, the report Summary replaces the plan overview. The body
+For `--pr` and `finalize = pr|merge`, the report Summary replaces the plan overview: the body
+opens with the Summary, task block included, so the plan's Overview appears under
+`**Task (from the plan):**` before the run's `**Result:**`; the stage table is not included. The body
 then includes Evidence, Merge danger, Risk, Migrations and operational steps, and Plan deviation
 in that order, omitting missing sections. External review and Validation appear in collapsed
 `<details>` blocks; the existing `## Changes` diff statistics close the body. `--pr` looks for
 the associated plan's `.report.md` sidecar on `refs/heads/<branch>` first, then in the working
 tree. Finalize prefers its in-memory report before that lookup. A missing or unreadable report,
-or one without Summary or with a facts-only Summary, keeps the legacy plan-overview and diff-statistics body; lookup errors
+or one without Summary or whose Summary result is facts-only, keeps the legacy plan-overview and diff-statistics body; lookup errors
 are warnings. If the body exceeds GitHub's 65,536-rune limit, loopai drops both `<details>`
 blocks, then falls back to the legacy body if still oversized. Older reports and customized
 `report.txt` prompts remain supported: absent sections are simply omitted.

@@ -5563,6 +5563,40 @@ func TestService_WorkingTreeSnapshotContext(t *testing.T) {
 		assert.Empty(t, leftovers, "temporary index must be removed")
 	})
 
+	t.Run("linked worktree uses its own index", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		wtDir := filepath.Join(t.TempDir(), "linked")
+		runGit(t, dir, "worktree", "add", "-b", "linked", wtDir)
+		require.NoError(t, os.WriteFile(filepath.Join(wtDir, "README.md"), []byte("# Test\nlinked\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(wtDir, "untracked.go"), []byte("package x\n"), 0o600))
+		wtIndex := filepath.Join(dir, ".git", "worktrees", "linked", "index")
+		wtIndexBefore, err := os.ReadFile(wtIndex) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		mainIndexBefore, err := os.ReadFile(filepath.Join(dir, ".git", "index")) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		statusBefore := runGit(t, wtDir, "status", "--porcelain")
+
+		svc := newService(t, wtDir)
+		tree, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+		stats, err := svc.TreeNumstatContext(t.Context(), "HEAD^{tree}", tree)
+		require.NoError(t, err)
+
+		byPath := statsByPath(stats)
+		assert.Equal(t, FileStat{Path: "README.md", Additions: 1}, byPath["README.md"])
+		assert.Equal(t, FileStat{Path: "untracked.go", Additions: 1}, byPath["untracked.go"])
+		wtIndexAfter, err := os.ReadFile(wtIndex) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		assert.Equal(t, wtIndexBefore, wtIndexAfter, "snapshot must not rewrite the linked worktree's index")
+		mainIndexAfter, err := os.ReadFile(filepath.Join(dir, ".git", "index")) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		assert.Equal(t, mainIndexBefore, mainIndexAfter, "snapshot must not touch the primary checkout's index")
+		assert.Equal(t, statusBefore, runGit(t, wtDir, "status", "--porcelain"))
+		leftovers, err := filepath.Glob(filepath.Join(dir, ".git", "worktrees", "linked", "loopai-snapshot-index-*"))
+		require.NoError(t, err)
+		assert.Empty(t, leftovers, "temporary index must be removed")
+	})
+
 	t.Run("rename is counted as a rename", func(t *testing.T) {
 		dir := setupExternalTestRepo(t)
 		var body strings.Builder

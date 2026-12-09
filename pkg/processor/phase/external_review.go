@@ -213,7 +213,7 @@ func (p *ExternalReviewPhase) runLoop(ctx context.Context, reviewer ExternalRevi
 			evaluatorResponse: evaluatorResponse,
 		})
 		if p.deps != nil && p.deps.Recorder != nil && err == nil {
-			p.deps.Recorder.ExternalIteration(i, p.reviewerKey(reviewer), label, result.reviewerOutput, result.evaluatorResponse)
+			p.deps.Recorder.ExternalIteration(i, reviewer.Key(), label, result.reviewerOutput, result.evaluatorResponse)
 		}
 		if err != nil {
 			if errors.Is(err, errExternalReviewBreak) {
@@ -340,10 +340,6 @@ func (p *ExternalReviewPhase) runIteration(ctx context.Context, opts externalRev
 
 	result.hadFindings = true
 	return result, nil
-}
-
-func (p *ExternalReviewPhase) reviewerKey(reviewer ExternalReviewer) string {
-	return reviewer.Key()
 }
 
 var errExternalReviewBreak = errors.New("external review interrupted by manual break")

@@ -37,16 +37,26 @@ func Overview(content string) string {
 	return strings.TrimSpace(strings.Join(body, "\n"))
 }
 
-// UnclosedFence returns the fence marker (a run of backticks or tildes) that is still open at the
-// end of content under the fence rules ParsePlan applies, or an empty string when every fenced
-// block is closed. Writing the marker on a line of its own at column 0 closes the block, since a
-// closer may be indented less than its opener.
+// UnclosedFence returns a line that closes the fenced block still open at the end of content under
+// the fence rules ParsePlan applies, or an empty string when every fenced block is closed. The line
+// is the opener's own indentation followed by its marker (a run of backticks or tildes): a closer at
+// column 0 would end a list item the fence belongs to, and a Markdown parser that, like CommonMark,
+// reads a line indented 4 or more columns as no fence at all would take it for a new opener.
 func UnclosedFence(content string) string {
 	var ft fenceTracker
+	indent := ""
 	for rawLine := range strings.SplitSeq(content, "\n") {
-		ft.skip(strings.TrimSuffix(rawLine, "\r"))
+		line := strings.TrimSuffix(rawLine, "\r")
+		wasOpen := ft.open != ""
+		ft.skip(line)
+		if !wasOpen && ft.open != "" {
+			indent = line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+		}
 	}
-	return ft.open
+	if ft.open == "" {
+		return ""
+	}
+	return indent + ft.open
 }
 
 // FencedLines reports, for each line, whether it opens, closes, or lies inside a fenced code block

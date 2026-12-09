@@ -69,10 +69,17 @@ func TestUnclosedFence(t *testing.T) {
 		{name: "opener cut mid info string", content: "text\n```g", want: "```"},
 		{name: "longer opener", content: "````\n```\n", want: "````"},
 		{name: "crlf closed", content: "```\r\ncode\r\n```\r\n", want: ""},
+		{name: "indented opener keeps its indentation", content: "- step:\n    ```sh\n    make test", want: "    ```"},
+		{name: "tab-indented opener keeps its tab", content: "\t~~~\ncode", want: "\t~~~"},
+		{name: "indentation of the last opener", content: "  ```\na\n  ```\n```\nb", want: "```"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, UnclosedFence(tc.content))
+			got := UnclosedFence(tc.content)
+			assert.Equal(t, tc.want, got)
+			if got != "" {
+				assert.Empty(t, UnclosedFence(tc.content+"\n"+got), "the returned line closes the block")
+			}
 		})
 	}
 }
