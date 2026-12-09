@@ -160,22 +160,22 @@
 ## Implementation Steps
 
 ### Task 1: Tree snapshot and tree-to-tree numstat in `pkg/git`
-- [ ] extract the temp-index sequence of `mergeWorkingTreeWouldConflict` (`pkg/git/external.go:634`)
+- [x] extract the temp-index sequence of `mergeWorkingTreeWouldConflict` (`pkg/git/external.go:634`)
   into a shared helper that returns the written tree id, and keep that function's behavior unchanged
-- [ ] add `Service.WorkingTreeSnapshotContext(ctx) (string, error)`: the tree of the working
+- [x] add `Service.WorkingTreeSnapshotContext(ctx) (string, error)`: the tree of the working
   directory including uncommitted and untracked non-ignored files, with `loopaiRuntimePaths()`
   excluded; the real index, working tree, and refs must not change
-- [ ] add `Service.TreeNumstatContext(ctx, from, to string) ([]FileStat, error)` over
+- [x] add `Service.TreeNumstatContext(ctx, from, to string) ([]FileStat, error)` over
   `git diff --numstat -z -M <from> <to>`: `FileStat{Path, Additions, Deletions}`, the new path for a
   rename, and 0/0 for a binary file
-- [ ] honor the configured `vcs_command` and context cancellation like the neighbouring helpers
-- [ ] write tests on real temporary repositories: a modified tracked file, a new untracked file, an
+- [x] honor the configured `vcs_command` and context cancellation like the neighbouring helpers
+- [x] write tests on real temporary repositories: a modified tracked file, a new untracked file, an
   ignored file (absent from the snapshot), a file under `.loopai/` (absent), a rename (counted as a
   rename, not as full add plus delete), a binary file (0 lines)
-- [ ] write a test that the real index file is byte-identical before and after a snapshot, and that
+- [x] write a test that the real index file is byte-identical before and after a snapshot, and that
   `git status --porcelain` output is unchanged
-- [ ] write tests for the error cases: an unknown tree id in `TreeNumstatContext`, a canceled context
-- [ ] run `go test ./pkg/git/...` - must pass before task 2
+- [x] write tests for the error cases: an unknown tree id in `TreeNumstatContext`, a canceled context
+- [x] run `go test ./pkg/git/...` - must pass before task 2
 
 ### Task 2: Stage change model and path classification
 - [ ] add `pkg/processor/stage_changes.go` with `StageChange` (stage key; added lines per category

@@ -1595,3 +1595,34 @@ func TestExternalBackend_CustomCommand(t *testing.T) {
 		_ = eb.getDefaultBranch()
 	})
 }
+
+func TestParseNumstatZ(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    []FileStat
+		wantErr string
+	}{
+		{name: "empty", input: "", want: nil},
+		{name: "plain records", input: "3\t1\ta.go\x0010\t0\tdir/b.md\x00",
+			want: []FileStat{{Path: "a.go", Additions: 3, Deletions: 1}, {Path: "dir/b.md", Additions: 10}}},
+		{name: "binary", input: "-\t-\timg.png\x00", want: []FileStat{{Path: "img.png"}}},
+		{name: "rename", input: "2\t1\t\x00old.go\x00new.go\x005\t0\tc.go\x00",
+			want: []FileStat{{Path: "new.go", Additions: 2, Deletions: 1}, {Path: "c.go", Additions: 5}}},
+		{name: "truncated rename", input: "2\t1\t\x00old.go", wantErr: "missing paths"},
+		{name: "missing tab", input: "garbage\x00", wantErr: "parse numstat record"},
+		{name: "bad count", input: "x\t1\ta.go\x00", wantErr: "parse numstat count"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseNumstatZ([]byte(tt.input))
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

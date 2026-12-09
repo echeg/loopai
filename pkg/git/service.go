@@ -80,6 +80,8 @@ type backend interface {
 	isAncestor(ctx context.Context, ancestor, descendant string) (bool, error)
 	mergeWouldConflict(ctx context.Context, base, branch string) (bool, error)
 	mergeWorkingTreeWouldConflict(ctx context.Context, base string) (bool, error)
+	workingTreeSnapshot(ctx context.Context) (string, error)
+	treeNumstat(ctx context.Context, from, to string) ([]FileStat, error)
 	restoreFile(path string) error
 	snapshotIndex() (indexSnapshot, error)
 	fetchRemoteBranch(ctx context.Context, remote, branch string) (string, error)
@@ -125,6 +127,14 @@ type Commit struct {
 type FileChange struct {
 	Status string `json:"status"`
 	Path   string `json:"path"`
+}
+
+// FileStat holds the line counts of one changed path. Path is the new path of a rename, and a
+// binary file counts 0/0.
+type FileStat struct {
+	Path      string
+	Additions int
+	Deletions int
 }
 
 // Worktree describes one registered Git worktree and the local branch checked out there.
@@ -314,6 +324,28 @@ func (s *Service) BranchContainsRevisionContext(ctx context.Context, branch, rev
 		return false, fmt.Errorf("check whether branch %q contains %q: %w", branch, revision, err)
 	}
 	return contains, nil
+}
+
+// WorkingTreeSnapshotContext returns the id of a tree holding the working directory as git add -A
+// would stage it: tracked changes and untracked non-ignored files included, loopai runtime paths
+// excluded. It builds the tree in a temporary index, so the real index, working tree, and refs do
+// not change; the blobs it writes are unreferenced and pruned by git gc.
+func (s *Service) WorkingTreeSnapshotContext(ctx context.Context) (string, error) {
+	tree, err := s.repo.workingTreeSnapshot(ctx)
+	if err != nil {
+		return "", fmt.Errorf("working-tree snapshot: %w", err)
+	}
+	return tree, nil
+}
+
+// TreeNumstatContext returns per-file line counts between two trees or commits, with renames
+// detected and reported under their new path. A binary file counts 0/0.
+func (s *Service) TreeNumstatContext(ctx context.Context, from, to string) ([]FileStat, error) {
+	stats, err := s.repo.treeNumstat(ctx, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("tree numstat %s..%s: %w", from, to, err)
+	}
+	return stats, nil
 }
 
 // DiffFingerprint returns a hash of the current working tree state (tracked diffs + untracked file content).

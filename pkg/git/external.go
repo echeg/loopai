@@ -633,29 +633,60 @@ func (e *externalBackend) mergeWouldConflict(ctx context.Context, base, branch s
 // commit. A temporary index lets git add -A model that commit without changing the real
 // index, worktree, or source ref.
 func (e *externalBackend) mergeWorkingTreeWouldConflict(ctx context.Context, base string) (bool, error) {
+	tree, err := e.writeWorkingTreeTree(ctx, "ralphex-merge-index-", "merge prediction")
+	if err != nil {
+		return false, err
+	}
+	run := func(args ...string) (string, error) {
+		out, runErr := e.runContext(ctx, args...)
+		if runErr != nil && ctx.Err() != nil {
+			return "", fmt.Errorf("git %s: %w", args[0], ctx.Err())
+		}
+		return out, runErr
+	}
+	headTree, err := run("rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return false, fmt.Errorf("identify committed source tree: %w", err)
+	}
+	if tree == headTree {
+		return e.mergeWouldConflict(ctx, base, "HEAD")
+	}
+	snapshot, err := run("commit-tree", tree, "-p", "HEAD", "-m", "loopai preflight source snapshot")
+	if err != nil {
+		return false, fmt.Errorf("create source snapshot commit: %w", err)
+	}
+	return e.mergeWouldConflict(ctx, base, snapshot)
+}
+
+// writeWorkingTreeTree writes the tree git add -A would stage, with loopai runtime paths restored
+// to HEAD, through a temporary index seeded from the real one. Seeding keeps the stat cache, so
+// unchanged files are not rehashed, and the real index, worktree, and refs stay untouched. The
+// blobs of changed and untracked files land in the object store as unreferenced objects. prefix
+// names the temporary index file and purpose labels the error messages.
+func (e *externalBackend) writeWorkingTreeTree(ctx context.Context, prefix, purpose string) (string, error) {
 	index, err := e.snapshotIndex()
 	if err != nil {
-		return false, fmt.Errorf("snapshot Git index for merge prediction: %w", err)
+		return "", fmt.Errorf("snapshot Git index for %s: %w", purpose, err)
 	}
-	indexFile, err := os.CreateTemp(filepath.Dir(index.path), "ralphex-merge-index-*")
+	indexFile, err := os.CreateTemp(filepath.Dir(index.path), prefix+"*")
 	if err != nil {
-		return false, fmt.Errorf("create temporary Git index: %w", err)
+		return "", fmt.Errorf("create temporary Git index: %w", err)
 	}
 	indexPath := indexFile.Name()
 	if index.existed {
 		if _, err = indexFile.Write(index.data); err != nil {
 			_ = indexFile.Close()
 			_ = os.Remove(indexPath)
-			return false, fmt.Errorf("copy Git index for merge prediction: %w", err)
+			return "", fmt.Errorf("copy Git index for %s: %w", purpose, err)
 		}
 	}
 	if closeErr := indexFile.Close(); closeErr != nil {
 		_ = os.Remove(indexPath)
-		return false, fmt.Errorf("close temporary Git index: %w", closeErr)
+		return "", fmt.Errorf("close temporary Git index: %w", closeErr)
 	}
 	if !index.existed {
 		if removeErr := os.Remove(indexPath); removeErr != nil {
-			return false, fmt.Errorf("prepare temporary Git index: %w", removeErr)
+			return "", fmt.Errorf("prepare temporary Git index: %w", removeErr)
 		}
 	}
 	defer os.Remove(indexPath)           //nolint:errcheck // best-effort cleanup of an isolated temporary file
@@ -671,33 +702,108 @@ func (e *externalBackend) mergeWorkingTreeWouldConflict(ctx context.Context, bas
 	}
 	if !index.existed {
 		if _, err = run("read-tree", "HEAD"); err != nil {
-			return false, fmt.Errorf("initialize temporary Git index: %w", err)
+			return "", fmt.Errorf("initialize temporary Git index: %w", err)
 		}
 	}
 	if _, err = run("add", "-A"); err != nil {
-		return false, fmt.Errorf("stage source snapshot in temporary Git index: %w", err)
+		return "", fmt.Errorf("stage source snapshot in temporary Git index: %w", err)
 	}
 	runtimePaths := loopaiRuntimePaths()
 	resetArgs := append([]string{"reset", "--quiet", "HEAD", "--"}, runtimePaths...)
 	if _, err = run(resetArgs...); err != nil {
-		return false, fmt.Errorf("exclude runtime artifacts from source snapshot: %w", err)
+		return "", fmt.Errorf("exclude runtime artifacts from source snapshot: %w", err)
 	}
 	tree, err := run("write-tree")
 	if err != nil {
-		return false, fmt.Errorf("write source snapshot tree: %w", err)
+		return "", fmt.Errorf("write source snapshot tree: %w", err)
 	}
-	headTree, err := run("rev-parse", "HEAD^{tree}")
+	return tree, nil
+}
+
+// workingTreeSnapshot returns the tree of the working directory: tracked changes and untracked
+// non-ignored files included, loopai runtime paths excluded.
+func (e *externalBackend) workingTreeSnapshot(ctx context.Context) (string, error) {
+	return e.writeWorkingTreeTree(ctx, "loopai-snapshot-index-", "working-tree snapshot")
+}
+
+// treeNumstat returns per-file line counts between two trees. It reads stdout alone, because a
+// rename-detection warning on stderr would otherwise corrupt the NUL-separated records, and
+// disables external diff drivers and textconv so the counts describe the stored content.
+func (e *externalBackend) treeNumstat(ctx context.Context, from, to string) ([]FileStat, error) {
+	if from == "" || to == "" {
+		return nil, errors.New("tree numstat requires two trees")
+	}
+	for _, rev := range []string{from, to} {
+		if strings.HasPrefix(rev, "-") {
+			return nil, fmt.Errorf("invalid tree %q", rev)
+		}
+	}
+	cmd := exec.CommandContext(ctx, e.command, "diff", "--numstat", "-z", "-M",
+		"--no-ext-diff", "--no-textconv", "--no-color", from, to, "--")
+	cmd.Dir = e.path
+	configureCommandCancellation(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("git diff --numstat: %w", ctxErr)
+		}
+		if details := strings.TrimSpace(stderr.String()); details != "" {
+			return nil, fmt.Errorf("git diff --numstat: %s", details)
+		}
+		return nil, fmt.Errorf("git diff --numstat: %w", err)
+	}
+	return parseNumstatZ(stdout.Bytes())
+}
+
+// parseNumstatZ parses git diff --numstat -z output. A plain record is
+// "<added>\t<deleted>\t<path>\0"; a rename or copy leaves the path empty and follows the counts with
+// "<old>\0<new>\0". A binary file reports "-" counts, read as 0.
+func parseNumstatZ(out []byte) ([]FileStat, error) {
+	fields := strings.Split(string(out), "\x00")
+	var stats []FileStat
+	for i := 0; i < len(fields); i++ {
+		record := fields[i]
+		if record == "" {
+			continue
+		}
+		added, rest, ok := strings.Cut(record, "\t")
+		if !ok {
+			return nil, fmt.Errorf("parse numstat record %q", record)
+		}
+		deleted, path, ok := strings.Cut(rest, "\t")
+		if !ok {
+			return nil, fmt.Errorf("parse numstat record %q", record)
+		}
+		if path == "" {
+			if i+2 >= len(fields) {
+				return nil, fmt.Errorf("parse numstat rename record %q: missing paths", record)
+			}
+			path = fields[i+2]
+			i += 2
+		}
+		stat := FileStat{Path: path}
+		var err error
+		if stat.Additions, err = numstatCount(added); err != nil {
+			return nil, err
+		}
+		if stat.Deletions, err = numstatCount(deleted); err != nil {
+			return nil, err
+		}
+		stats = append(stats, stat)
+	}
+	return stats, nil
+}
+
+func numstatCount(value string) (int, error) {
+	if value == "-" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(value)
 	if err != nil {
-		return false, fmt.Errorf("identify committed source tree: %w", err)
+		return 0, fmt.Errorf("parse numstat count %q: %w", value, err)
 	}
-	if tree == headTree {
-		return e.mergeWouldConflict(ctx, base, "HEAD")
-	}
-	snapshot, err := run("commit-tree", tree, "-p", "HEAD", "-m", "loopai preflight source snapshot")
-	if err != nil {
-		return false, fmt.Errorf("create source snapshot commit: %w", err)
-	}
-	return e.mergeWouldConflict(ctx, base, snapshot)
+	return n, nil
 }
 
 // neutralizedMergeArgs prefixes a merge command with a config include that clears the current
