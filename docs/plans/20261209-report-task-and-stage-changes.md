@@ -178,25 +178,25 @@
 - [x] run `go test ./pkg/git/...` - must pass before task 2
 
 ### Task 2: Stage change model and path classification
-- [ ] add `pkg/processor/stage_changes.go` with `StageChange` (stage key; added lines per category
+- [x] add `pkg/processor/stage_changes.go` with `StageChange` (stage key; added lines per category
   `Code`, `Tests`, `Docs`, `Other`; `Deleted`; `Partial`), `StageCursor` (stage, tree), and
   `StageBaseline` (additions, deletions)
-- [ ] add `classifyChangePath(path string) category`, checked in this order: other (`vendor/`,
+- [x] add `classifyChangePath(path string) category`, checked in this order: other (`vendor/`,
   `node_modules/`, `third_party/` as any path segment; lock files `go.sum`, `package-lock.json`,
   `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `*.lock`), tests (a path segment `test`, `tests`,
   `testdata`, `__tests__`, or `e2e`; a base name containing `_test.`, `.test.`, or `.spec.`,
   starting with `test_`, or ending in `Tests.cs` or `Test.cs`), docs (`.md`, `.rst`, `.adoc`, or a
   first segment `docs`), code (everything else); match on forward-slash paths as Git prints them
-- [ ] add an accumulator that folds `[]git.FileStat` into a `StageChange`
-- [ ] add `Stages []StageChange`, `StageCursor *StageCursor`, and `StageBaseline *StageBaseline` to
+- [x] add an accumulator that folds `[]git.FileStat` into a `StageChange`
+- [x] add `Stages []StageChange`, `StageCursor *StageCursor`, and `StageBaseline *StageBaseline` to
   `RunRecord` with `omitempty` tags, keep `runRecordVersion` at 1, and deep-copy them in
   `cloneRunRecord`
-- [ ] write a table-driven test for `classifyChangePath` covering every rule, the precedence between
+- [x] write a table-driven test for `classifyChangePath` covering every rule, the precedence between
   them (`vendor/x/foo_test.go` is other, `docs/foo_test.go` is tests), and Windows-irrelevant
   forward-slash input
-- [ ] write tests for the accumulator and for `cloneRunRecord` independence of the new fields
-- [ ] write a test that a record JSON without the new fields still loads
-- [ ] run `go test ./pkg/processor/...` - must pass before task 3
+- [x] write tests for the accumulator and for `cloneRunRecord` independence of the new fields
+- [x] write a test that a record JSON without the new fields still loads
+- [x] run `go test ./pkg/processor/...` - must pass before task 3
 
 ### Task 3: Stage cursor in the runner
 - [ ] define the consumer interface `StageGit` in `pkg/processor` (`WorkingTreeSnapshotContext`,

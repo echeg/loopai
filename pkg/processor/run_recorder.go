@@ -153,6 +153,15 @@ func cloneRunRecord(record RunRecord) RunRecord {
 		finalize.Files = slices.Clone(record.Finalize.Files)
 		cloned.Finalize = &finalize
 	}
+	cloned.Stages = slices.Clone(record.Stages)
+	if record.StageCursor != nil {
+		cursor := *record.StageCursor
+		cloned.StageCursor = &cursor
+	}
+	if record.StageBaseline != nil {
+		baseline := *record.StageBaseline
+		cloned.StageBaseline = &baseline
+	}
 	return cloned
 }
 

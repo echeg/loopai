@@ -58,6 +58,12 @@ type RunRecord struct {
 	// PendingReviewFixes is set when a review_cadence = task block left its fixes uncommitted, so
 	// a resumed run still runs the final post-review loop whose commit prefix commits them.
 	PendingReviewFixes bool `json:"pending_review_fixes,omitempty"`
+	// Stages holds the lines each stage changed, in order of first appearance; StageCursor is the
+	// stage open now with the snapshot taken when it opened; StageBaseline is the branch diff size
+	// when measurement began, recorded only when the branch already differed from its base.
+	Stages        []StageChange  `json:"stages,omitempty"`
+	StageCursor   *StageCursor   `json:"stage_cursor,omitempty"`
+	StageBaseline *StageBaseline `json:"stage_baseline,omitempty"`
 }
 
 // ValidationRunRecord summarizes measured validation commands across invocations.
