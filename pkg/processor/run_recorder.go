@@ -54,7 +54,7 @@ func (r *runRecorder) ExternalIteration(index int, key, label, reviewerOutput, e
 // ExternalDone aggregates every completed loop of a reviewer: review_cadence = task runs the
 // chain once per task and again at the end, and overwriting would keep only the last block.
 func (r *runRecorder) ExternalDone(done phase.ReviewerCompletion) {
-	key := done.Reviewer.Tool + ":" + done.Reviewer.ModelSpec
+	key := done.Reviewer.Key()
 	r.updateExternal(func(reviewers *[]ExternalReviewerRecord) {
 		reviewer := externalRecord(reviewers, key, done.Label)
 		reviewer.Duration += Duration(done.Duration)

@@ -121,6 +121,13 @@ type StageGit interface {
 	TreeNumstatContext(ctx context.Context, from, to string) ([]gitpkg.FileStat, error)
 }
 
+// stage keys of the run's measured stages; each external reviewer is keyed by ExternalReviewer.Key.
+const (
+	stageTasks          = "tasks"
+	stageInternalReview = "internal review"
+	stagePostReview     = "post-review"
+)
+
 // stageSnapshotTimeout bounds one stage change: the snapshot and the numstat that follows it.
 const stageSnapshotTimeout = 2 * time.Minute
 

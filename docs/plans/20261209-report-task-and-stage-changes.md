@@ -225,30 +225,30 @@
 - [x] run `go test ./pkg/processor/...` - must pass before task 4
 
 ### Task 4: Wire the stage change points
-- [ ] add `OnReviewerStart func(ctx context.Context, reviewer ExternalReviewer, label string)` to
+- [x] add `OnReviewerStart func(ctx context.Context, reviewer ExternalReviewer, label string)` to
   `phase.ExternalReviewPhaseOpts` and call it in `ExternalReviewPhase.Run` right before `runLoop`,
   never for a reviewer skipped by resume
-- [ ] in `runFull`, open stage `tasks` before `r.phases.task.Run`
-- [ ] in `afterTaskReview`, reopen stage `tasks` in the deferred restore, after the block's own
+- [x] in `runFull`, open stage `tasks` before `r.phases.task.Run`
+- [x] in `afterTaskReview`, reopen stage `tasks` in the deferred restore, after the block's own
   bookkeeping, so the reviewer rows end where the block ends
-- [ ] in `runInternalReview`, open stage `internal review` unless the checkpoint skips it
-- [ ] in the runner's external-phase options, open the reviewer's stage from `OnReviewerStart` using
+- [x] in `runInternalReview`, open stage `internal review` unless the checkpoint skips it
+- [x] in the runner's external-phase options, open the reviewer's stage from `OnReviewerStart` using
   the same key `ExternalDone` builds (`Tool + ":" + ModelSpec`)
-- [ ] in `runExternalAndPostReview`, open stage `post-review` before `r.phases.review.Loop`, unless
+- [x] in `runExternalAndPostReview`, open stage `post-review` before `r.phases.review.Loop`, unless
   the checkpoint skips it
-- [ ] call `closeStage` at the top of `runFinalize`, so changes merged from the base are attributed
+- [x] call `closeStage` at the top of `runFinalize`, so changes merged from the base are attributed
   to no stage
-- [ ] call `r.SetStageGit(req.GitSvc)` next to `SetRunFactsSource` in `createRunner`
+- [x] call `r.SetStageGit(req.GitSvc)` next to `SetRunFactsSource` in `createRunner`
   (`cmd/loopai/main.go`)
-- [ ] write runner tests for the stage sequence in `ModeFull`, `ModeReview`, and `ModeCodexOnly`,
+- [x] write runner tests for the stage sequence in `ModeFull`, `ModeReview`, and `ModeCodexOnly`,
   and for `ModeTasksOnly` opening no stage
-- [ ] write a runner test for `review_cadence = task`: task segments and per-task reviewer blocks
+- [x] write a runner test for `review_cadence = task`: task segments and per-task reviewer blocks
   alternate and sum into one `tasks` entry and one entry per reviewer
-- [ ] write a runner test for a reviewer whose loop ends by iteration cap with uncommitted changes:
+- [x] write a runner test for a reviewer whose loop ends by iteration cap with uncommitted changes:
   the lines land in the reviewer's entry and `post-review` gets none of them
-- [ ] write a phase test that `OnReviewerStart` fires once per executed reviewer and not for a
+- [x] write a phase test that `OnReviewerStart` fires once per executed reviewer and not for a
   resumed-over one
-- [ ] run `go test ./pkg/processor/... ./cmd/loopai/...` - must pass before task 5
+- [x] run `go test ./pkg/processor/... ./cmd/loopai/...` - must pass before task 5
 
 ### Task 5: Plan overview as a report fact
 - [ ] add `plan.Overview(content string) string` in `pkg/plan`: the body of the first `## Overview`

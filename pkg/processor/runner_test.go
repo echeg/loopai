@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1799,6 +1801,9 @@ type cadenceRunOpts struct {
 	leftover  bool // the first per-task block ends with uncommitted fixes
 	// an earlier invocation's per-task block left uncommitted fixes recorded in the run record
 	storedLeftover bool
+	// stageGit receives the sessions' edits: each task session writes 10 code lines and the first
+	// per-task evaluator 3 test lines; the caller wires it into the runner
+	stageGit *stageLinesGit
 }
 
 func newCadenceRun(t *testing.T, opts cadenceRunOpts) *cadenceRun {
@@ -1812,6 +1817,7 @@ func newCadenceRun(t *testing.T, opts cadenceRunOpts) *cadenceRun {
 	tick := func(from, to, head string, last bool) func() executor.Result {
 		return func() executor.Result {
 			run.taskPhases = append(run.taskPhases, holder.Get())
+			opts.stageGit.edit("pkg/task.go", 10)
 			data, err := os.ReadFile(planFile) //nolint:gosec // test-owned temp path
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(planFile, []byte(strings.Replace(string(data), from, to, 1)), 0o600))
@@ -1835,6 +1841,7 @@ func newCadenceRun(t *testing.T, opts cadenceRunOpts) *cadenceRun {
 			git.head = "h2r"
 		}
 		git.mu.Unlock()
+		opts.stageGit.edit("pkg/fix_test.go", 3)
 		return evalDone()
 	}
 	reviewDone := func() executor.Result { return executor.Result{Output: "review done", Signal: status.ReviewDone} }
@@ -2054,6 +2061,75 @@ func TestRunner_ReviewCadenceTaskWithoutHook(t *testing.T) {
 	}
 }
 
+func TestRunner_ReviewCadenceTaskSumsStageSegments(t *testing.T) {
+	g := newStageLinesGit()
+	run := newCadenceRun(t, cadenceRunOpts{cadence: config.ReviewCadenceTask, externals: true, stageGit: g})
+	run.runner.SetStageGit(g)
+	require.NoError(t, run.runner.Run(t.Context()))
+
+	require.Len(t, run.codexPrompts, 3, "two per-task blocks and the final block")
+	// both task segments sum into one tasks entry and both reviewer blocks into one reviewer entry;
+	// the final block found nothing, so no post-review stage opened
+	assert.Equal(t, []StageChange{
+		{Stage: stageTasks, Code: 20},
+		{Stage: config.ExternalReviewToolCodex + ":", Tests: 3},
+		{Stage: stageInternalReview},
+	}, run.runner.record.Stages)
+	assert.Nil(t, run.runner.record.StageCursor)
+	// tasks, reviewer, tasks, reviewer, tasks (deferred reopen), internal review, reviewer, close
+	assert.Len(t, g.trees, 8)
+}
+
+func TestRunner_StageCappedReviewerKeepsItsUncommittedFixes(t *testing.T) {
+	g := newStageLinesGit()
+	claude := stageStepExecutor(t, g, []stageStep{
+		{result: executor.Result{Output: "still issues"}, path: "pkg/fix.go", lines: 4},      // eval 1, uncommitted
+		{result: executor.Result{Output: "still issues"}, path: "pkg/fix_test.go", lines: 6}, // eval 2, cap reached
+		{result: executor.Result{Output: "review done", Signal: status.ReviewDone}},          // post-review commits only
+	})
+	codex := newMockExecutor([]executor.Result{{Output: "found issue 1"}, {Output: "found issue 2"}})
+	cfg := Config{
+		Mode: ModeCodexOnly, MaxIterations: 50, IterationDelayMs: 1, MaxExternalIterations: 2,
+		CodexEnabled: true, AppConfig: testAppConfig(t),
+	}
+	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: claude, Externals: []ExternalReviewer{
+		{Tool: config.ExternalReviewToolCodex, ModelSpec: "gpt-6-astra:xhigh", Exec: codex},
+	}}, &status.PhaseHolder{})
+	r.SetStageGit(g)
+
+	require.NoError(t, r.Run(t.Context()))
+
+	require.Len(t, r.record.External, 1)
+	assert.Equal(t, "max_iterations", r.record.External[0].EndedBy)
+	// the post-review loop commits the reviewer's leftovers, which changes no working-tree line,
+	// so the lines stay in the reviewer's row instead of moving to post-review
+	assert.Equal(t, []StageChange{
+		{Stage: "codex:gpt-6-astra:xhigh", Code: 4, Tests: 6},
+		{Stage: stagePostReview},
+	}, r.record.Stages)
+}
+
+func TestRunner_StageSkippedByCheckpointOpensNothing(t *testing.T) {
+	r, review, external, _ := newCheckpointRunner(Config{Mode: ModeFull, PlanFile: "plan.md"}, nil, nil)
+	g := newStageLinesGit()
+	r.SetStageGit(g)
+	r.resume = reviewResume{skipInternal: true, completedReviewers: 1, hadFindings: true, skipPostReview: true}
+	external.run = func(context.Context) (phase.ExternalReviewOutcome, error) {
+		return phase.ExternalReviewOutcome{HadFindings: true}, nil
+	}
+	r.openStage(t.Context(), stageTasks)
+	g.edit("pkg/a.go", 7)
+
+	require.NoError(t, r.runInternalReview(t.Context()))
+	require.NoError(t, r.runExternalAndPostReview(t.Context()))
+
+	assert.Zero(t, review.first, "the checkpoint skipped the internal review")
+	assert.Empty(t, review.loops, "the checkpoint skipped the post-review")
+	assert.Equal(t, []StageChange{{Stage: stageTasks, Code: 7}}, r.record.Stages,
+		"stages a checkpoint skips open no entry; the open stage runs until finalize closes it")
+	assert.Nil(t, r.record.StageCursor)
+}
+
 type recordingScope struct{ calls []string }
 
 func (s *recordingScope) SetReviewScope(diffBase, scope string) {
@@ -2099,4 +2175,161 @@ func TestRunner_AfterTaskReviewErrorKeepsLeftovers(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.True(t, r.perTaskLeftovers)
 	assertLogContains(t, r.log.(*mocks.LoggerMock), "external review after task %d left uncommitted changes")
+}
+
+// stageLinesGit models a working tree as per-path line counts: a snapshot freezes the current
+// counts as a tree, and numstat reports each path's growth as additions and shrinkage as deletions.
+type stageLinesGit struct {
+	mu    sync.Mutex
+	files map[string]int
+	trees []map[string]int
+}
+
+func newStageLinesGit() *stageLinesGit { return &stageLinesGit{files: map[string]int{}} }
+
+// edit changes a path's line count in the working tree; a nil stub ignores it.
+func (g *stageLinesGit) edit(path string, lines int) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.files[path] += lines
+}
+
+func (g *stageLinesGit) WorkingTreeSnapshotContext(context.Context) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.trees = append(g.trees, maps.Clone(g.files))
+	return fmt.Sprintf("tree-%d", len(g.trees)-1), nil
+}
+
+func (g *stageLinesGit) TreeNumstatContext(_ context.Context, from, to string) ([]gitpkg.FileStat, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var fromIdx, toIdx int
+	if _, err := fmt.Sscanf(from, "tree-%d", &fromIdx); err != nil || fromIdx >= len(g.trees) {
+		return nil, fmt.Errorf("unknown tree %q", from)
+	}
+	if _, err := fmt.Sscanf(to, "tree-%d", &toIdx); err != nil || toIdx >= len(g.trees) {
+		return nil, fmt.Errorf("unknown tree %q", to)
+	}
+	before, after := g.trees[fromIdx], g.trees[toIdx]
+	union := maps.Clone(before)
+	maps.Copy(union, after)
+	paths := slices.Sorted(maps.Keys(union))
+	var stats []gitpkg.FileStat
+	for _, p := range paths {
+		switch delta := after[p] - before[p]; {
+		case delta > 0:
+			stats = append(stats, gitpkg.FileStat{Path: p, Additions: delta})
+		case delta < 0:
+			stats = append(stats, gitpkg.FileStat{Path: p, Deletions: -delta})
+		}
+	}
+	return stats, nil
+}
+
+// stageStep is one scripted executor session: its result and the lines it writes before returning.
+type stageStep struct {
+	result executor.Result
+	path   string
+	lines  int
+}
+
+func stageStepExecutor(t *testing.T, g *stageLinesGit, steps []stageStep) *mocks.ExecutorMock {
+	t.Helper()
+	var mu sync.Mutex
+	return &mocks.ExecutorMock{RunFunc: func(context.Context, string) executor.Result {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(steps) == 0 {
+			return executor.Result{Error: errors.New("no more mock results")}
+		}
+		step := steps[0]
+		steps = steps[1:]
+		if step.path != "" {
+			g.edit(step.path, step.lines)
+		}
+		return step.result
+	}}
+}
+
+func TestRunner_StageSequencePerMode(t *testing.T) {
+	const reviewerKey = "codex:gpt-6-astra:high"
+	reviewDone := executor.Result{Output: "review done", Signal: status.ReviewDone}
+	evalFixed := executor.Result{Output: "fixed issues"}
+	evalDone := executor.Result{Output: "done", Signal: status.CodexDone}
+	finalized := executor.Result{Output: "finalize done", Signal: status.FinalizeDone}
+	report := executor.Result{Output: "# Report: stages\n\n## Summary\ndone"}
+	// the shared tail: external evaluation fixes 3 lines, the post-review adds 2 doc lines, and
+	// finalize's validation session writes 50 lines that belong to no stage
+	externalTail := []stageStep{
+		{result: evalFixed, path: "pkg/fix.go", lines: 3},
+		{result: evalDone},
+		{result: reviewDone, path: "README.md", lines: 2},
+		{result: finalized, path: "pkg/base.go", lines: 50},
+		{result: report},
+	}
+	externalStages := []StageChange{{Stage: reviewerKey, Code: 3}, {Stage: stagePostReview, Docs: 2}}
+
+	tests := []struct {
+		name      string
+		mode      Mode
+		steps     []stageStep
+		reviewers int // expected codex calls
+		want      []StageChange
+	}{
+		{
+			name: "full", mode: ModeFull, reviewers: 2,
+			steps: append([]stageStep{
+				{result: executor.Result{Output: "task done", Signal: status.Completed}, path: "pkg/a.go", lines: 10},
+				{result: reviewDone, path: "pkg/a_test.go", lines: 4},
+				{result: reviewDone, path: "pkg/a_test.go", lines: 1},
+			}, externalTail...),
+			want: append([]StageChange{{Stage: stageTasks, Code: 10}, {Stage: stageInternalReview, Tests: 5}}, externalStages...),
+		},
+		{
+			name: "review only", mode: ModeReview, reviewers: 2,
+			steps: append([]stageStep{
+				{result: reviewDone, path: "pkg/a_test.go", lines: 4},
+				{result: reviewDone},
+			}, externalTail...),
+			want: append([]StageChange{{Stage: stageInternalReview, Tests: 4}}, externalStages...),
+		},
+		{
+			name: "external only", mode: ModeCodexOnly, reviewers: 2,
+			steps: externalTail,
+			want:  externalStages,
+		},
+		{
+			name: "tasks only opens no stage", mode: ModeTasksOnly,
+			steps: []stageStep{{result: executor.Result{Output: "task done", Signal: status.Completed}, path: "pkg/a.go", lines: 10}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			planFile := filepath.Join(t.TempDir(), "plan.md")
+			require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+			g := newStageLinesGit()
+			claude := stageStepExecutor(t, g, tc.steps)
+			codex := newMockExecutor([]executor.Result{{Output: "found issue"}, {Output: "no issues found"}})
+			cfg := Config{
+				Mode: tc.mode, PlanFile: planFile, MaxIterations: 50, IterationDelayMs: 1, CodexEnabled: true,
+				FinalizeEnabled: true, FinalizeBase: "master", ReportEnabled: true, AppConfig: testAppConfig(t),
+			}
+			r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: claude, Externals: []ExternalReviewer{
+				{Tool: config.ExternalReviewToolCodex, ModelSpec: "gpt-6-astra:high", Exec: codex},
+			}}, &status.PhaseHolder{})
+			r.SetFinalizeGit(upToDateFinalizeGit{})
+			r.SetStageGit(g)
+
+			require.NoError(t, r.Run(t.Context()))
+
+			require.EqualError(t, claude.RunFunc(t.Context(), "").Error, "no more mock results", "every scripted session ran")
+			assert.Len(t, codex.RunCalls(), tc.reviewers)
+			assert.Equal(t, tc.want, r.record.Stages)
+			assert.Nil(t, r.record.StageCursor, "finalize closes the open stage")
+		})
+	}
 }

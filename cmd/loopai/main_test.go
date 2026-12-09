@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -2091,6 +2092,19 @@ printf '%s\n' '{"type":"result","result":""}'
 	require.NoError(t, err)
 	assert.Contains(t, string(prompts), "Use the Task tool to launch a general-purpose agent")
 	assert.NotContains(t, string(prompts), "spawn_agent(", "a claude review block must not receive codex agent syntax")
+
+	// createRunner wires the run's Git service as the stage source, so the review run's record
+	// carries its measured stage and finalize left no stage open
+	records, err := filepath.Glob(filepath.Join(dir, ".loopai", "progress", "*.run.json"))
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	data, err := os.ReadFile(records[0])
+	require.NoError(t, err)
+	var record processor.RunRecord
+	require.NoError(t, json.Unmarshal(data, &record))
+	require.NotEmpty(t, record.Stages)
+	assert.Equal(t, "internal review", record.Stages[0].Stage)
+	assert.Nil(t, record.StageCursor)
 }
 
 func TestSetOrcaCleanupStopsReporterOnForceExit(t *testing.T) {
