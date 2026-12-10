@@ -267,4 +267,40 @@ func TestBoundTaskOverview(t *testing.T) {
 	t.Run("fence left open by the plan itself is closed", func(t *testing.T) {
 		assert.Equal(t, "text\n```sh\nmake test\n```", boundTaskOverview("text\n```sh\nmake test"))
 	})
+
+	t.Run("comment left open by a heading inside it is closed", func(t *testing.T) {
+		overview := plan.Overview("# Plan\n\n## Overview\nText\n<!--\n## Old section\nold\n-->\n\n## Context\nx\n")
+		require.Equal(t, "Text\n<!--", overview)
+		assert.Equal(t, "Text\n<!--\n"+overviewHTMLCloser, boundTaskOverview(overview))
+	})
+
+	t.Run("cut inside a comment closes it before the marker", func(t *testing.T) {
+		overview := "intro\n<!--\n" + strings.Repeat("c", taskOverviewRuneCap) + "\n-->\nafter"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasSuffix(got, "c\n"+overviewHTMLCloser+truncatedRecordMarker), got)
+	})
+
+	t.Run("cut inside a quoted attribute closes the tag before the marker", func(t *testing.T) {
+		overview := "intro\n\n<div title='" + strings.Repeat("a", taskOverviewRuneCap) + "'>\nbody\n</div>"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasSuffix(got, "a\n"+overviewHTMLCloser+truncatedRecordMarker), got)
+	})
+
+	t.Run("cut inside a table cell escapes the HTML before the marker", func(t *testing.T) {
+		overview := "intro\n\n<table><tr><td>" + strings.Repeat("a", taskOverviewRuneCap) + "</td></tr></table>"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasPrefix(got, "intro\n\n&lt;table>&lt;tr>&lt;td>aaa"), got)
+		assert.True(t, strings.HasSuffix(got, "a"+truncatedRecordMarker), got)
+		assert.NotContains(t, got, overviewHTMLCloser)
+	})
+
+	t.Run("closed tag adds no closer", func(t *testing.T) {
+		overview := "<div title='a>b'>\nbody\n</div>"
+		assert.Equal(t, overview, boundTaskOverview(overview))
+	})
+
+	t.Run("closed comment adds no closer", func(t *testing.T) {
+		overview := "Text <!-- note -->\n<!--\nblock\n-->\nAfter."
+		assert.Equal(t, overview, boundTaskOverview(overview))
+	})
 }

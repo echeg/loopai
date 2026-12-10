@@ -1225,7 +1225,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		eb, err := newExternalBackend(dir, "git")
 		require.NoError(t, err)
 
-		stats, err := eb.diffStats("master", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "master", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, DiffStats{}, stats)
 	})
@@ -1235,7 +1235,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		eb, err := newExternalBackend(dir, "git")
 		require.NoError(t, err)
 
-		stats, err := eb.diffStats("nonexistent", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "nonexistent", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, DiffStats{}, stats)
 	})
@@ -1252,7 +1252,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		_, err = eb.run("checkout", "master")
 		require.NoError(t, err)
 
-		stats, err := eb.diffStats("master", "feature")
+		stats, err := eb.diffStats(t.Context(), "master", "feature")
 		require.NoError(t, err)
 		assert.Equal(t, DiffStats{Files: 1, Additions: 2}, stats)
 	})
@@ -1267,7 +1267,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		require.NoError(t, eb.add("new.txt"))
 		require.NoError(t, eb.commit("add new file"))
 
-		stats, err := eb.diffStats("master", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "master", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.Files)
 		assert.Equal(t, 3, stats.Additions)
@@ -1284,7 +1284,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		require.NoError(t, eb.add("README.md"))
 		require.NoError(t, eb.commit("modify readme"))
 
-		stats, err := eb.diffStats("master", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "master", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.Files)
 		assert.Equal(t, 2, stats.Additions)
@@ -1305,7 +1305,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		require.NoError(t, eb.add("README.md"))
 		require.NoError(t, eb.commit("add and modify"))
 
-		stats, err := eb.diffStats("master", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "master", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, 2, stats.Files)
 		assert.Equal(t, 8, stats.Additions) // 5 from new.txt + 3 from README.md

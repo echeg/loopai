@@ -2064,6 +2064,8 @@ func TestRunner_ReviewCadenceTaskWithoutHook(t *testing.T) {
 func TestRunner_ReviewCadenceTaskSumsStageSegments(t *testing.T) {
 	g := newStageLinesGit()
 	run := newCadenceRun(t, cadenceRunOpts{cadence: config.ReviewCadenceTask, externals: true, stageGit: g})
+	run.runner.cfg.ReportEnabled = true // the stage table is measured only for a report
+	run.runner.phases.report = testReportPhase{}
 	run.runner.SetStageGit(g)
 	require.NoError(t, run.runner.Run(t.Context()))
 
@@ -2090,7 +2092,7 @@ func TestRunner_StageCappedReviewerKeepsItsUncommittedFixes(t *testing.T) {
 	codex := newMockExecutor([]executor.Result{{Output: "found issue 1"}, {Output: "found issue 2"}})
 	cfg := Config{
 		Mode: ModeCodexOnly, MaxIterations: 50, IterationDelayMs: 1, MaxExternalIterations: 2,
-		CodexEnabled: true, AppConfig: testAppConfig(t),
+		CodexEnabled: true, ReportEnabled: true, AppConfig: testAppConfig(t),
 	}
 	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: claude, Externals: []ExternalReviewer{
 		{Tool: config.ExternalReviewToolCodex, ModelSpec: "gpt-6-astra:xhigh", Exec: codex},
@@ -2110,7 +2112,8 @@ func TestRunner_StageCappedReviewerKeepsItsUncommittedFixes(t *testing.T) {
 }
 
 func TestRunner_StageSkippedByCheckpointOpensNothing(t *testing.T) {
-	r, review, external, _ := newCheckpointRunner(Config{Mode: ModeFull, PlanFile: "plan.md"}, nil, nil)
+	r, review, external, _ := newCheckpointRunner(Config{Mode: ModeFull, PlanFile: "plan.md", ReportEnabled: true}, nil, nil)
+	r.phases.report = testReportPhase{}
 	g := newStageLinesGit()
 	r.SetStageGit(g)
 	r.resume = reviewResume{skipInternal: true, completedReviewers: 1, hadFindings: true, skipPostReview: true}
@@ -2196,6 +2199,21 @@ func (g *stageLinesGit) edit(path string, lines int) {
 	defer g.mu.Unlock()
 	g.files[path] += lines
 }
+
+func (g *stageLinesGit) ResolveDiffBaseContext(_ context.Context, base string) (string, error) {
+	return base, nil
+}
+
+// the stub's branch matches its base, so no baseline is recorded
+func (g *stageLinesGit) DiffStatsContext(context.Context, string) (gitpkg.DiffStats, error) {
+	return gitpkg.DiffStats{}, nil
+}
+
+func (g *stageLinesGit) DiffNameStatusContext(context.Context, string) ([]gitpkg.FileChange, error) {
+	return nil, nil
+}
+
+func (g *stageLinesGit) Root() string { return "" }
 
 func (g *stageLinesGit) WorkingTreeSnapshotContext(context.Context) (string, error) {
 	g.mu.Lock()
@@ -2378,7 +2396,7 @@ func TestRunner_StageGitFailureLeavesRunOutcome(t *testing.T) {
 			for _, stage := range r.record.Stages {
 				assert.True(t, stage.Partial, "stage %q must be marked partial", stage.Stage)
 			}
-			assert.Contains(t, r.Report(), "## Summary\n**Task (from the plan):**\n\nShip it.\n\n**Result:**\n\ndone")
+			assert.Contains(t, r.Report(), "## Summary\n**Task (from the plan):**\n\n> Ship it.\n\n**Result:**\n\ndone")
 			assert.Contains(t, r.Report(), "| tasks (partial) |")
 			assert.Equal(t, 1, countStageFailures(log), "the failure is logged once per run")
 		})

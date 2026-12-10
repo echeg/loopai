@@ -574,7 +574,10 @@ synthesizes `ALL_TASKS_DONE` on a clean Copilot exit. Every unchecked box in a T
 no exemption for text quoting `[ ]` or `[x]`: that exemption once let a run accept `ALL_TASKS_DONE` with
 a task such as "mark all tasks `[x]`" undone, and `task.txt` already tells the agent to tick a box it
 cannot complete, so a format-example box costs at most one extra iteration. Boxes inside fenced blocks
-are skipped. A fence opens at any indentation; its closer has the same character, a run at least as
+are skipped. A fence opens at any indentation, but as in CommonMark a backtick opener's info string may
+not contain a backtick, so a line such as ```` ```make test``` must pass ```` is inline code: read as an
+opener it hid every later box and task heading, and the wrapper synthesized `ALL_TASKS_DONE` past them.
+Its closer has the same character, a run at least as
 long, no info string, and indentation at most 3 beyond the opener, a tab counting as 4 columns. A task
 section ends at `##`, or at `#` once the title is set, followed by a space, a tab, or end of line
 (`sectionHeaderPattern`), so `#123 ...` stays inside the task. Padding in both rules is ASCII space or
@@ -909,20 +912,69 @@ block (`**Task (from the plan):**`, `RunFacts.TaskOverview`, `**Result:**`) dire
 `## Summary`, and `renderStageTable` directly under `## Change scope`. They are inserted rather than
 copied by the model out of `{{RUN_FACTS}}` because a customized `report.txt` left by an earlier
 `--init` would silently lose them, and because the facts-only fallback has no model at all.
-Headings are located fence-aware through `plan.FencedLines`; a report lacking one gets that block
+Headings are located through `processor.ReportHeadingLines`; a report lacking one gets that block
 skipped with one progress-log line, and an empty overview or stage table inserts nothing.
 `TaskOverview` is `plan.Overview` (the first `## Overview` body, ended under `ParsePlan`'s
-`sectionHeaderPattern` with fenced lines skipped) capped by `boundTaskOverview` at
+`sectionHeaderPattern` with fenced lines skipped, trimmed by `plan.TrimBlankLines`, which keeps the
+first line's indentation so an indented example stays code) capped by `boundTaskOverview` at
 `taskOverviewRuneCap` (4000 runes) with `truncatedRecordMarker`, closing any fence left open, by the
-cut or by the plan itself, through `plan.UnclosedFence` so the overview cannot swallow the sections
-after it. That closer repeats the opener's own indentation: at column 0 it would end a list item the
-fence belongs to, and `pr_body.go`'s `reportFencePattern`, like CommonMark, ignores a fence indented
-4 or more columns, so it would read a column-0 closer as a new opener and fold every later section
-into Summary. Consumers that
-read the Summary go through the exported seam `processor.SplitReportSummary`, which returns the
-task block and the result, or the whole body as result when the labels are absent; it splits at the
-first unfenced `**Result:**` line, so `renderTaskBlock` rewrites an overview line reading exactly
-like that label to `__Result:__`, which renders the same:
+cut or by the plan itself, through `plan.UnclosedFence`; that closer repeats the opener's own
+indentation, since at column 0 it would end a list item the fence belongs to. It then passes the
+overview through `containOverviewHTML`. CommonMark passes raw HTML to the page as is, and no
+Markdown container, the quote included, ends HTML the overview left open, so the browser read the
+result and every later section as comment text, as an attribute value, or inside a table cell:
+an overview cut at a heading inside a commented-out section is the usual comment shape, a block tag
+such as `<div title='…` the cap cuts inside an attribute value the usual tag shape, and a table the
+cap cuts inside a cell the structural one, since a `td`, like `template`, `object`, and a MathML
+token element, is a scope boundary the quote's `</blockquote>` cannot close past. Detection is
+`overviewLeaksHTML`, which renders the whole task block with goldmark, raw HTML passed through,
+parses the page with `golang.org/x/net/html`'s HTML5 tree builder, and requires the body's last
+element to be a paragraph holding only the bold result label, which also catches a `<b>` or `<a>`
+left open, since the tree builder reopens it inside every later paragraph. A hand-written tokenizer
+did this before and saw only comment and tag states. A leaking overview first gets
+`overviewHTMLCloser` (`<!-- '" -->`) appended and is re-checked: the closer is an HTML block of its
+own, so it ends a list item or quote holding the open block instead of joining it as escaped
+paragraph text, and its `-->` ends a comment, its quotes a quoted attribute value, and its last `>`
+a bogus comment or the tag. It keeps a commented-out tail hidden, so it is preferred. What it cannot
+end gets `escapeOverviewHTML`: every `<` inside a goldmark `HTMLBlock` or `RawHTML` node of the
+overview becomes `&lt;`, so the page shows that HTML as text, while text, code, and autolinks are
+left alone. Escaping can re-pair a code span: a backtick inside an escaped tag's attribute opens a
+span that ends where an example's span began, and the tag that example quoted reaches the page. So
+the escaped form is checked again, and one that still leaks gets every `<` of the overview, code
+included, replaced, since then no tag can open at all. Before any check, `normalizeTagWhitespace`
+replaces every tab after a line's first `<`, and every vertical tab and form feed, with a space in
+the overview itself. GitHub's CommonMark reads them as a space after a block tag's name and inside a
+tag, while goldmark's HTML-block start rules accept only a space, so `<div\ttitle='…` was paragraph
+text to the check and an attribute value left open on the page. A tab before the first `<` stays,
+since after a list or quote marker it sets the content column. `renderTaskBlock`
+quotes every overview line (`> `, a bare `>` for a blank line, leading tabs expanded to 4-column
+stops so the marker does not move an indented line out of a code block). The overview is foreign
+Markdown, and inserted verbatim at document level any block it left open ran past `**Result:**` on
+the PR page: a fence the plan pairs differently than CommonMark (a column-0 closer of an opener
+indented 4 columns, which CommonMark reads as indented code followed by a new opener), a list-item
+fence a column-0 line ends early. No pairing check keyed off loopai's own fence readings catches
+the list-container cases, so the fix is containment: a quote closes every Markdown block inside it
+at the blank line before the result label, and a quoted line is never a report heading or the
+result label to any loopai reader.
+Every loopai parser of report sections — `insertUnderHeading` and `pr_body.go`'s
+`splitReportSections` behind the PR body and the journal summary — reads headings through
+`processor.ReportHeadingLines`, which parses the report with goldmark's CommonMark block parser
+(vendored through glamour, imported directly here) and marks the lines where a heading of the
+document itself starts, the structure GitHub renders the report with. Two hand-written fence rules
+failed before it: the plan's any-indentation rule paired two separate indented `~~~` lines, one in
+Summary and one in Validation, into one fence that hid every section between them, and CommonMark's
+fence rule measured from column 0 misread a list item's fence, which CommonMark reads at the item's
+content column — under `- item` an opener four columns deep and a closer two deep pair, so the
+column-0 rule took the closer for an opener that hid every later heading, skipped the stage table,
+and emptied `reportRiskLevel`. A rule keyed off a line's own column sees no container, and an HTML
+block's fence-like lines are raw text as well. There is deliberately no second rule set for the
+task block: an earlier reader applied the plan's rules from the task label to the first result label, and for a Summary carrying
+the label but no result label it searched on through later sections, paired indented fence lines
+around `## Risk`, and accepted a result label in Validation. Consumers that read the Summary go
+through the exported seam `processor.SplitReportSummary`, which returns the overview without its
+quote markers and the result, or the whole body as result when the labels are absent; it splits at
+the first `**Result:**` line that opens a paragraph of the section itself, as goldmark reads it, so
+a line of the quote, a code block, or a list item never does:
 `reportPRBody` matches `factsOnlySummaryPattern` (anchored at `^- task iterations:`) on the result,
 since the task block now precedes the facts-only counters and would otherwise make a facts-only
 report select the report-backed PR body, and `reportSummary` (`detach_journal.go`) caps the result
@@ -950,17 +1002,38 @@ executed reviewer's `runLoop` and never for one resumed over (`ExternalReviewer.
 unless skipped (`post-review`), and `afterTaskReview`'s deferred restore, which reopens `tasks`
 after the block's bookkeeping so per-task reviewer blocks and task segments alternate and sum into
 one entry each. `runFinalize` calls `closeStage` first: the base it merges is not the run's work,
-which is why finalize is not a row. `ModeTasksOnly` opens no stage. Each move is bounded by
-`stageSnapshotTimeout` (2 minutes) and is best-effort like the cmux and Orca reporters: a Git error
+which is why finalize is not a row. `ModeTasksOnly` opens no stage, and nothing is measured when
+`report_enabled` is false, since the table is the only reader; `startRunRecord` then drops every stage
+field of the record it starts from, because a cursor an interrupted measured invocation left open would
+never close and a later measured run on the branch would charge everything since, finalize's merge
+included, to that stage. Each move, the baseline lookup
+included, is bounded by `stageSnapshotTimeout` (2 minutes): every `StageGit` call takes that
+context, so a stalled `vcs_command` cannot outlive it or the run. It is best-effort like the cmux and Orca reporters: a Git error
 or timeout marks the affected stage `Partial`, logs one progress-log line per run
 (`stageFailureLogged`), and returns nothing; a failed snapshot still moves the cursor, with an
 empty tree, and marks the new stage `Partial` at once, since its end cannot be measured. A canceled
 run context instead keeps the cursor untouched so a resumed invocation attributes the stage whole.
 A stored cursor whose tree was pruned fails the numstat and lands on the same partial path.
 `StageBaseline` is recorded once, on the first open of a record with no stage data, from
-`factsSource.DiffStats(r.DiffBase())` and only when it is non-zero and `DiffNameStatus` lists a path
-`isPlanPath` does not claim (the run's plan file, matched by repository-relative suffix, or a
-Markdown file directly in the plans directory): `CreateBranchForPlan` and
+`StageGit.DiffStatsContext` and only when it is non-zero and
+`DiffNameStatusContext` lists a path `isPlanPath` does not claim (the run's plan file or a
+Markdown file directly in the plans directory, both brought to the repository-relative forms Git
+may print through `repoRelativePaths` against `StageGit.Root()` — the path as given and, when a
+symlink leads elsewhere, resolved, since Git lists a symlink under its own path but a file reached
+through a symlinked directory under the target's — so neither a suffix, an absolute `plans_dir`,
+nor a symlink inside the repository decides the match; an absolute `plans_dir` outside the worktree a run executes in is
+read against the invoking checkout's root, which `createRunner` sets through `SetStageSourceRoot`
+from `MainGitSvc`). Both lookups take the commit `ResolveDiffBaseContext` returns for
+`r.DiffBase()`, the one `DiffStats` measures from: given the bare name, `DiffStats` reaches
+`origin/<name>` when no local branch exists while name-status hands the name to Git, where a
+same-named tag wins, and an empty name-status of the wrong range would drop a real baseline. A
+failed name-status keeps the baseline, since a missing one would show `vs tasks` as if the branch
+had been clean. A failed resolution is logged rather than read as a base naming no commit:
+every Git lookup behind `resolveDiffBase` and `diffStats` goes through `probe`, which takes exit
+status 1 of `show-ref --verify --quiet` or `rev-parse --verify --quiet` alone as absent and returns
+every other failure, so a failed local or remote-tracking ref probe in `resolveRef`, or a failed
+`HEAD` lookup in `diffStats`, is an error rather than a missing base or zero stats.
+Plan files are exempt because `CreateBranchForPlan` and
 `commitPreparedWorktreePlans` commit an uncommitted plan, and a chain's first plan commits every
 chain plan, before the runner starts, so a plan-only difference would otherwise hide the column on
 an ordinary fresh run. With a baseline `renderStageTable` drops
@@ -969,7 +1042,11 @@ is then not the whole work it would be compared with. The three fields describe 
 than review outcomes, so `resetRunRecord` and both branches of `adoptLoadedRunRecord` copy them
 through `carryStageData` (and `resetRunRecord` saves at once when they are present, as it does for
 `PendingReviewFixes`), the stored-record branches of `startRunRecord` keep them with the record, and
-`reconcileRunRecord` leaves them alone. Sums over stages differ from the whole-branch `## Diff
+`reconcileRunRecord` leaves them alone. A stored record that `startRunRecord` otherwise discards (a
+review-only mode with no checkpoint to resume) still hands over its stage fields when it has an open
+`StageCursor` and the same `Mode`: the interrupted stage's uncommitted edits are already in the tree
+the next snapshot takes, so only that cursor can attribute them. A finished run closed its stage
+before finalize and left no cursor, so its numbers never leak into a later run's table. Sums over stages differ from the whole-branch `## Diff
 totals` on purpose: a line a task added and a review rewrote counts in both rows. `renderRunFacts`
 also gives the model the same table under `## Stage changes`, and `report.txt` tells it neither to
 restate the task nor to reproduce the table. `createRunner` wires `SetStageGit(req.GitSvc)`, the

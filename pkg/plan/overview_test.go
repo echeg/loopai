@@ -48,10 +48,35 @@ func TestOverview(t *testing.T) {
 		},
 		{name: "hash number line stays inside", content: "## Overview\nfixes\n#123 is the issue\n", want: "fixes\n#123 is the issue"},
 		{name: "empty section", content: "## Overview\n\n## Context\nx\n", want: ""},
+		{
+			name:    "inline triple-backtick code span opens no fence",
+			content: "## Overview\n```example``` is inline code\n\n## Implementation Steps\n### Task 1: x\n",
+			want:    "```example``` is inline code",
+		},
+		{
+			name:    "indented first line keeps its indentation",
+			content: "## Overview\n\n    ## Risk\n    example\n\nprose  \n\n## Context\nx\n",
+			want:    "    ## Risk\n    example\n\nprose",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, Overview(tc.content))
+		})
+	}
+}
+
+func TestTrimBlankLines(t *testing.T) {
+	tests := []struct{ name, text, want string }{
+		{name: "empty", text: "", want: ""},
+		{name: "only whitespace", text: " \n\t\n", want: ""},
+		{name: "leading blank lines dropped, indentation kept", text: "\n  \n    code\nprose", want: "    code\nprose"},
+		{name: "trailing whitespace dropped", text: "text \t\r\n\n", want: "text"},
+		{name: "inner blank lines kept", text: "a\n\nb", want: "a\n\nb"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, TrimBlankLines(tc.text))
 		})
 	}
 }
@@ -72,6 +97,8 @@ func TestUnclosedFence(t *testing.T) {
 		{name: "indented opener keeps its indentation", content: "- step:\n    ```sh\n    make test", want: "    ```"},
 		{name: "tab-indented opener keeps its tab", content: "\t~~~\ncode", want: "\t~~~"},
 		{name: "indentation of the last opener", content: "  ```\na\n  ```\n```\nb", want: "```"},
+		{name: "inline triple-backtick code span", content: "```example``` is inline code\n## Risk", want: ""},
+		{name: "tilde opener with backticks in its info string", content: "~~~ `x`\ncode", want: "~~~"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,26 +107,6 @@ func TestUnclosedFence(t *testing.T) {
 			if got != "" {
 				assert.Empty(t, UnclosedFence(tc.content+"\n"+got), "the returned line closes the block")
 			}
-		})
-	}
-}
-
-func TestFencedLines(t *testing.T) {
-	tests := []struct {
-		name  string
-		lines []string
-		want  []bool
-	}{
-		{name: "empty", lines: []string{}, want: []bool{}},
-		{name: "no fence", lines: []string{"## Summary", "text"}, want: []bool{false, false}},
-		{name: "fence with heading inside", lines: []string{"a", "```md", "## Summary", "```", "## Summary"},
-			want: []bool{false, true, true, true, false}},
-		{name: "unclosed fence", lines: []string{"~~~", "## x"}, want: []bool{true, true}},
-		{name: "crlf fence", lines: []string{"```\r", "## x\r", "```\r", "## y\r"}, want: []bool{true, true, true, false}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, FencedLines(tc.lines))
 		})
 	}
 }

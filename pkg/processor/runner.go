@@ -145,6 +145,7 @@ type Runner struct {
 	recordStore         RunRecordStore
 	factsSource         RunFactsSource
 	stageGit            StageGit
+	stageSourceRoot     string        // root of the invoking checkout when the run executes in a linked worktree
 	stageTimeout        time.Duration // overrides stageSnapshotTimeout when positive
 	stageFailureLogged  bool
 	record              RunRecord

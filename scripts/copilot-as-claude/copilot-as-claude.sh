@@ -544,9 +544,10 @@ accepted_draft_ready_fallback_path() {
 }
 
 # fence_skip mirrors pkg/plan's fenceTracker: returns 0 when the line opens, closes or sits inside
-# a fenced code block. a closer has no info string, repeats the opener's character at least as
-# many times, and is indented at most 3 beyond the opener, a tab counting as 4. state lives in
-# fence_open and fence_indent, which each scan resets.
+# a fenced code block. the info string of a backtick opener may not contain a backtick, so a line
+# such as ```make test``` is inline code and opens nothing. a closer has no info string, repeats
+# the opener's character at least as many times, and is indented at most 3 beyond the opener, a
+# tab counting as 4. state lives in fence_open and fence_indent, which each scan resets.
 fence_skip() {
     local line="$1"
     # [ \t] like fenceOpenPattern/fenceClosePattern: [[:space:]] would also match Unicode spaces
@@ -556,9 +557,14 @@ fence_skip() {
     local tab=$'\t'
     if [[ -z "$fence_open" ]]; then
         [[ "$line" =~ $open_re ]] || return 1
+        local opener="${BASH_REMATCH[2]}"
+        local info="${line:${#BASH_REMATCH[0]}}"
+        if [[ "${opener:0:1}" == '`' && "$info" == *'`'* ]]; then
+            return 1
+        fi
         local prefix="${BASH_REMATCH[1]//$tab/    }"
         fence_indent=${#prefix}
-        fence_open="${BASH_REMATCH[2]}"
+        fence_open="$opener"
         return 0
     fi
     if [[ "$line" =~ $close_re ]]; then

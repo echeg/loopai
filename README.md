@@ -657,9 +657,12 @@ loopai inserts two blocks into the report itself, after the model writes it and 
 facts-only fallback alike, inside the existing sections so the heading list above is unchanged:
 
 - At the top of `Summary`, a `**Task (from the plan):**` label followed by the plan's `## Overview`
-  verbatim (at most 4000 characters; a code block left open is closed), then a `**Result:**`
-  label followed by the section's own text. The model writes only the result. A plan without
-  `## Overview` gets no task block.
+  verbatim as a blockquote (at most 4000 characters; a code block or HTML comment left open is
+  closed, and raw HTML left open in a way a closing line cannot end, such as a table cut inside a
+  cell, is shown as text), then a `**Result:**` label followed by the section's own text. The quote keeps whatever
+  Markdown the overview leaves open, such as a code block or a list, from running into the result
+  and the later sections. The model writes only the result. A plan without `## Overview` gets no
+  task block.
 - At the top of `Change scope`, a table of the lines each stage of the run changed:
 
   ```markdown
@@ -695,12 +698,14 @@ rows. When the branch already differed from its base before measurement began, a
 branch or a worktree cut from a feature branch, the `vs tasks` column is left out and a line under
 the table states that earlier size. Plan files do not count as such a difference: the run's own
 plan, which loopai commits on the new branch before the tasks start when it was uncommitted, and
-the other Markdown files directly in the plans directory. `--review` and `--external-only` have no
+the other Markdown files directly in the plans directory. When the branch's file list cannot be
+read, the column is left out as well. `--review` and `--external-only` have no
 `tasks` row, so their table never has the column and states the reviewed branch's size under it.
 Measurement is best-effort: a Git failure marks the affected
 stage `(partial)`, meaning its row undercounts, logs one progress-log line, and never changes the
 run's outcome. In `--review` and `--external-only`, which run in your own checkout, files that were
-already dirty cancel out unless the run edits them.
+already dirty cancel out unless the run edits them. With `report_enabled = false` nothing is
+measured.
 
 A `report.txt` customized in `.loopai/prompts/` or `~/.config/loopai/prompts/` before these blocks
 existed still gets them, but lacks the instructions not to restate the task or copy the table, so

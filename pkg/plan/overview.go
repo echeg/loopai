@@ -8,11 +8,13 @@ import (
 // overviewHeaderPattern matches the plan's `## Overview` heading after a trailing CR is stripped.
 var overviewHeaderPattern = regexp.MustCompile(`^##[ \t]+Overview[ \t]*$`)
 
-// Overview returns the trimmed body of the first `## Overview` section in plan content, or an
-// empty string when the plan has none. The section ends at the next `#` or `##` heading, the same
-// section end ParsePlan uses to close a task; `###` and deeper headings stay inside it. Lines inside
-// fenced code blocks never open or end the section, but are kept in the returned body. Line endings
-// are normalized to LF.
+// Overview returns the body of the first `## Overview` section in plan content, or an empty string
+// when the plan has none. The section ends at the next `#` or `##` heading, the same section end
+// ParsePlan uses to close a task; `###` and deeper headings stay inside it. Lines inside fenced code
+// blocks never open or end the section, but are kept in the returned body. Leading blank lines and
+// trailing whitespace are trimmed, while the first line keeps its indentation: an indented line is a
+// code block, and stripping it would turn a `## ` line there into a heading of whatever document the
+// overview is copied into. Line endings are normalized to LF.
 func Overview(content string) string {
 	var ft fenceTracker
 	var body []string
@@ -34,7 +36,17 @@ func Overview(content string) string {
 		}
 		body = append(body, line)
 	}
-	return strings.TrimSpace(strings.Join(body, "\n"))
+	return TrimBlankLines(strings.Join(body, "\n"))
+}
+
+// TrimBlankLines removes leading blank lines and trailing whitespace from text, keeping the
+// indentation of its first non-blank line.
+func TrimBlankLines(text string) string {
+	lines := strings.Split(strings.TrimRight(text, " \t\r\n"), "\n")
+	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
+		lines = lines[1:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // UnclosedFence returns a line that closes the fenced block still open at the end of content under
@@ -57,15 +69,4 @@ func UnclosedFence(content string) string {
 		return ""
 	}
 	return indent + ft.open
-}
-
-// FencedLines reports, for each line, whether it opens, closes, or lies inside a fenced code block
-// under the fence rules ParsePlan applies. A trailing CR on a line is ignored.
-func FencedLines(lines []string) []bool {
-	var ft fenceTracker
-	fenced := make([]bool, len(lines))
-	for i, line := range lines {
-		fenced[i] = ft.skip(strings.TrimSuffix(line, "\r"))
-	}
-	return fenced
 }

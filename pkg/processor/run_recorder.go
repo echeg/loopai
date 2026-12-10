@@ -214,7 +214,20 @@ func (r *Runner) startRunRecord() {
 			fresh = stored
 			// the leftover fixes of an earlier invocation's per-task block are still uncommitted
 			r.perTaskLeftovers = stored.PendingReviewFixes
+		case stored.StageCursor != nil && stored.Mode == r.cfg.Mode:
+			// an earlier invocation stopped with a stage open and no checkpoint to resume from: its
+			// edits are already in the tree the next snapshot takes, so only the stored cursor can
+			// still attribute them to the stage that made them. A finished run closed its stage
+			// before finalize and leaves no cursor, so its measurements are never carried.
+			carryStageData(&fresh, stored)
 		}
+	}
+	if !r.cfg.ReportEnabled {
+		// nothing is measured without a report, so a carried cursor would never be closed: a later
+		// report-enabled run on the branch would charge every edit made in between, the base merged
+		// by finalize included, to that cursor's stage. Stages measured earlier would undercount this
+		// invocation's unmeasured work too, so the next measured run starts over from a baseline.
+		carryStageData(&fresh, RunRecord{})
 	}
 	r.record = fresh
 	// every invocation that reaches finalize syncs again, so a stored result describes an

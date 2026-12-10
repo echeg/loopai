@@ -70,8 +70,9 @@ type backend interface {
 	autoCommitAll(msg string) (bool, error)
 	createInitialCommit(msg string) error
 	commitsBetween(base, head string) ([]Commit, error)
-	diffNameStatus(base string) ([]FileChange, error)
-	diffStats(baseBranch, headRef string) (DiffStats, error)
+	diffNameStatus(ctx context.Context, base string) ([]FileChange, error)
+	diffStats(ctx context.Context, baseBranch, headRef string) (DiffStats, error)
+	resolveDiffBase(ctx context.Context, baseBranch string) (string, error)
 	diffRangeEmpty(ctx context.Context, baseRef, headRef string) (bool, error)
 	addWorktree(ctx context.Context, path, branch string, createBranch bool, startRef string) error
 	removeWorktree(path string) error
@@ -2691,9 +2692,27 @@ func (s *Service) EnsureHasCommits(promptFn func() bool) error {
 }
 
 // DiffStats returns change statistics between baseBranch and HEAD.
-// returns zero stats if baseBranch doesn't exist or HEAD equals baseBranch.
+// returns zero stats if baseBranch doesn't exist or HEAD equals baseBranch, and an error when a Git
+// lookup fails for any reason other than an absent ref, so a failure never reads as an empty diff.
 func (s *Service) DiffStats(baseBranch string) (DiffStats, error) {
-	return s.repo.diffStats(baseBranch, "HEAD")
+	return s.repo.diffStats(context.Background(), baseBranch, "HEAD")
+}
+
+// DiffStatsContext is DiffStats bounded by ctx: once ctx ends it returns the context error
+// instead of zero stats.
+func (s *Service) DiffStatsContext(ctx context.Context, baseBranch string) (DiffStats, error) {
+	return s.repo.diffStats(ctx, baseBranch, "HEAD")
+}
+
+// ResolveDiffBaseContext returns the hash of the commit DiffStats measures baseBranch from,
+// which a bare name reaches through its origin/<name> remote-tracking branch when no local branch
+// exists, or an empty string when baseBranch names no commit. Passing the hash to both DiffStats
+// and DiffNameStatus makes them describe the same range, which a bare name does not guarantee:
+// DiffNameStatus hands it to Git unchanged, where a tag of that name wins over the remote branch.
+// A failed Git command is an error rather than an empty hash, and once ctx ends so is the context
+// error.
+func (s *Service) ResolveDiffBaseContext(ctx context.Context, baseBranch string) (string, error) {
+	return s.repo.resolveDiffBase(ctx, baseBranch)
 }
 
 // CommitsBetween returns commits reachable from head but not base, newest first.
@@ -2703,7 +2722,12 @@ func (s *Service) CommitsBetween(base, head string) ([]Commit, error) {
 
 // DiffNameStatus returns the status and path of files changed between base and HEAD.
 func (s *Service) DiffNameStatus(base string) ([]FileChange, error) {
-	return s.repo.diffNameStatus(base)
+	return s.repo.diffNameStatus(context.Background(), base)
+}
+
+// DiffNameStatusContext is DiffNameStatus bounded by ctx.
+func (s *Service) DiffNameStatusContext(ctx context.Context, base string) ([]FileChange, error) {
+	return s.repo.diffNameStatus(ctx, base)
 }
 
 // BranchDiffStats returns change statistics between baseBranch and a named branch, without
@@ -2714,7 +2738,7 @@ func (s *Service) BranchDiffStats(baseBranch, branch string) (DiffStats, error) 
 	if branch == "" {
 		return DiffStats{}, errors.New("branch diff stats: empty branch name")
 	}
-	return s.repo.diffStats(baseBranch, "refs/heads/"+branch)
+	return s.repo.diffStats(context.Background(), baseBranch, "refs/heads/"+branch)
 }
 
 // EnsureLocalGitignore ensures progress and worktree artifacts are ignored without overwriting

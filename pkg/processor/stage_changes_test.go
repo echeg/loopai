@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -115,7 +118,53 @@ type stageGitStub struct {
 	numstat    map[string][]gitpkg.FileStat
 	numstatErr error
 	numstats   []string
+	// the branch diff measured for the baseline
+	stats         gitpkg.DiffStats
+	statsErr      error
+	files         []gitpkg.FileChange
+	filesErr      error
+	blockBaseline bool // diff stats wait for their context to end
+	bases         []string
+	root          string
+	// the commit the diff base resolves to: "hash:<base>" unless unresolved or resolveErr is set
+	unresolved bool
+	resolveErr error
+	resolves   []string
 }
+
+func (g *stageGitStub) ResolveDiffBaseContext(_ context.Context, base string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.resolves = append(g.resolves, base)
+	switch {
+	case g.resolveErr != nil:
+		return "", g.resolveErr
+	case g.unresolved:
+		return "", nil
+	}
+	return "hash:" + base, nil
+}
+
+func (g *stageGitStub) DiffStatsContext(ctx context.Context, base string) (gitpkg.DiffStats, error) {
+	g.mu.Lock()
+	g.bases = append(g.bases, base)
+	block := g.blockBaseline
+	g.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return gitpkg.DiffStats{}, fmt.Errorf("diff numstat: %w", ctx.Err())
+	}
+	return g.stats, g.statsErr
+}
+
+func (g *stageGitStub) DiffNameStatusContext(_ context.Context, base string) ([]gitpkg.FileChange, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.bases = append(g.bases, base)
+	return g.files, g.filesErr
+}
+
+func (g *stageGitStub) Root() string { return g.root }
 
 func (g *stageGitStub) WorkingTreeSnapshotContext(ctx context.Context) (string, error) {
 	g.mu.Lock()
@@ -153,7 +202,7 @@ const stageFailureFormat = "stage changes: %v; the report's stage table is parti
 func newStageRunner(g StageGit) (*Runner, *runRecordMemoryStore, *mocks.LoggerMock) {
 	store := &runRecordMemoryStore{}
 	log := newMockLogger()
-	r := &Runner{cfg: Config{Mode: ModeFull, PlanFile: "plan.md"}, log: log, recordStore: store,
+	r := &Runner{cfg: Config{Mode: ModeFull, PlanFile: "plan.md", ReportEnabled: true}, log: log, recordStore: store,
 		git: &checkpointGit{branch: "feature"}}
 	r.SetStageGit(g)
 	r.startRunRecord()
@@ -331,59 +380,88 @@ func TestRunnerStageFailures(t *testing.T) {
 	})
 }
 
+// fixturePath turns a slash-separated fixture path into one of this platform. An absolute fixture is
+// placed on the temp directory's volume: on Windows a rooted path without a volume, such as
+// \repo\work, is not absolute, so it would take the relative-path branch the case does not test.
+func fixturePath(p string) string {
+	if strings.HasPrefix(p, "/") {
+		return filepath.VolumeName(os.TempDir()) + filepath.FromSlash(p)
+	}
+	return filepath.FromSlash(p)
+}
+
+// symlinkOrSkip creates link pointing at target, skipping the test where symlinks cannot be created,
+// as on Windows without the privilege or Developer Mode.
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+}
+
 func TestRunnerStageBaseline(t *testing.T) {
 	t.Run("empty branch diff stores none", func(t *testing.T) {
-		facts := &runFactsSourceStub{}
-		r, _, _ := newStageRunner(&stageGitStub{})
+		g := &stageGitStub{}
+		r, _, _ := newStageRunner(g)
 		r.cfg.DefaultBranch = "master"
-		r.SetRunFactsSource(facts)
 		r.openStage(context.Background(), "tasks")
 		r.openStage(context.Background(), "internal review")
 		assert.Nil(t, r.record.StageBaseline)
-		assert.Equal(t, []string{"master"}, facts.bases, "the baseline is measured on the first open only")
+		assert.Equal(t, []string{"master"}, g.resolves, "the baseline is measured on the first open only")
+		assert.Equal(t, []string{"hash:master"}, g.bases)
 	})
 
 	t.Run("non-empty branch diff is stored once", func(t *testing.T) {
-		facts := &runFactsSourceStub{stats: gitpkg.DiffStats{Files: 2, Additions: 40, Deletions: 3},
+		g := &stageGitStub{stats: gitpkg.DiffStats{Files: 2, Additions: 40, Deletions: 3},
 			files: []gitpkg.FileChange{{Status: "A", Path: "plan.md"}, {Status: "M", Path: "pkg/a.go"}}}
-		r, store, _ := newStageRunner(&stageGitStub{})
+		r, store, _ := newStageRunner(g)
 		r.cfg.DefaultBranch = "master"
-		r.SetRunFactsSource(facts)
 		r.openStage(context.Background(), "internal review")
 		want := &StageBaseline{Additions: 40, Deletions: 3}
 		assert.Equal(t, want, r.record.StageBaseline)
 		assert.Equal(t, want, store.record.StageBaseline)
 
-		facts.stats = gitpkg.DiffStats{Additions: 900, Deletions: 90}
+		g.stats = gitpkg.DiffStats{Additions: 900, Deletions: 90}
 		r.openStage(context.Background(), "codex:gpt")
 		r.closeStage(context.Background())
 		r.openStage(context.Background(), "post-review")
 		assert.Equal(t, want, r.record.StageBaseline, "a later stage never overwrites the baseline")
-		assert.Equal(t, []string{"master", "master"}, facts.bases, "diff stats and name-status, on the first open only")
+		assert.Equal(t, []string{"master"}, g.resolves, "the base is resolved once, on the first open only")
+		assert.Equal(t, []string{"hash:master", "hash:master"}, g.bases,
+			"diff stats and name-status both measure from the resolved commit")
 	})
 
 	t.Run("plan files alone store none", func(t *testing.T) {
 		for _, tc := range []struct {
-			name, planFile, plansDir string
-			files                    []gitpkg.FileChange
+			name, root, sourceRoot, planFile, plansDir string
+			files                                      []gitpkg.FileChange
 		}{
 			{name: "the run's plan committed by loopai", planFile: "docs/plans/feature.md",
 				files: []gitpkg.FileChange{{Status: "A", Path: "docs/plans/feature.md"}}},
-			{name: "absolute worktree plan path", planFile: "/repo/.loopai/worktrees/feature/plan.md",
-				files: []gitpkg.FileChange{{Status: "A", Path: "plan.md"}}},
+			{name: "absolute worktree plan path", root: "/repo/.loopai/worktrees/feature",
+				planFile: "/repo/.loopai/worktrees/feature/plan.md",
+				files:    []gitpkg.FileChange{{Status: "A", Path: "plan.md"}}},
 			{name: "chain plans in the plans directory", planFile: "docs/plans/one.md",
 				files: []gitpkg.FileChange{{Status: "A", Path: "docs/plans/one.md"}, {Status: "A", Path: "docs/plans/two.MD"}}},
 			{name: "configured plans directory", planFile: "work/one.md", plansDir: "work/",
 				files: []gitpkg.FileChange{{Status: "A", Path: "work/one.md"}, {Status: "A", Path: "work/two.md"}}},
+			{name: "absolute plans directory inside the repository", root: "/repo",
+				planFile: "/repo/work/one.md", plansDir: "/repo/work",
+				files: []gitpkg.FileChange{{Status: "A", Path: "work/one.md"}, {Status: "A", Path: "work/two.md"}}},
+			{name: "absolute plans directory of the invoking checkout in a worktree run",
+				root: "/repo/.loopai/worktrees/feature", sourceRoot: "/repo",
+				planFile: "/repo/.loopai/worktrees/feature/docs/plans/one.md", plansDir: "/repo/docs/plans",
+				files: []gitpkg.FileChange{{Status: "A", Path: "docs/plans/one.md"}, {Status: "A", Path: "docs/plans/two.md"}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				facts := &runFactsSourceStub{stats: gitpkg.DiffStats{Files: 1, Additions: 120}, files: tc.files}
-				r, _, log := newStageRunner(&stageGitStub{})
-				r.cfg.PlanFile = tc.planFile
+				g := &stageGitStub{stats: gitpkg.DiffStats{Files: 1, Additions: 120}, files: tc.files,
+					root: fixturePath(tc.root)}
+				r, _, log := newStageRunner(g)
+				r.SetStageSourceRoot(fixturePath(tc.sourceRoot))
+				r.cfg.PlanFile = fixturePath(tc.planFile)
 				if tc.plansDir != "" {
-					r.cfg.AppConfig = &config.Config{PlansDir: tc.plansDir}
+					r.cfg.AppConfig = &config.Config{PlansDir: fixturePath(tc.plansDir)}
 				}
-				r.SetRunFactsSource(facts)
 				r.openStage(context.Background(), "tasks")
 				assert.Nil(t, r.record.StageBaseline)
 				assert.Zero(t, countStageFailures(log))
@@ -392,42 +470,164 @@ func TestRunnerStageBaseline(t *testing.T) {
 	})
 
 	t.Run("plan files beside other changes are stored", func(t *testing.T) {
-		facts := &runFactsSourceStub{stats: gitpkg.DiffStats{Files: 3, Additions: 140, Deletions: 4}, files: []gitpkg.FileChange{
-			{Status: "A", Path: "docs/plans/feature.md"}, {Status: "A", Path: "docs/plans/completed/earlier.md"},
-		}}
-		r, _, _ := newStageRunner(&stageGitStub{})
-		r.cfg.PlanFile = "docs/plans/feature.md"
-		r.SetRunFactsSource(facts)
-		r.openStage(context.Background(), "tasks")
-		assert.Equal(t, &StageBaseline{Additions: 140, Deletions: 4}, r.record.StageBaseline,
-			"an archived plan below the plans directory is earlier work, not this run's plan")
+		for _, tc := range []struct {
+			name, root, sourceRoot, planFile, plansDir string
+			files                                      []gitpkg.FileChange
+			why                                        string
+		}{
+			{name: "archived plan below the plans directory", planFile: "docs/plans/feature.md",
+				files: []gitpkg.FileChange{{Status: "A", Path: "docs/plans/feature.md"}, {Status: "A", Path: "docs/plans/completed/earlier.md"}},
+				why:   "an archived plan below the plans directory is earlier work, not this run's plan"},
+			{name: "root file sharing the plan's name", planFile: "docs/plans/feature.md",
+				files: []gitpkg.FileChange{{Status: "A", Path: "docs/plans/feature.md"}, {Status: "A", Path: "feature.md"}},
+				why:   "a file elsewhere with the plan's base name is not the plan"},
+			{name: "absolute plan outside the repository", root: "/repo", planFile: "/elsewhere/plan.md",
+				files: []gitpkg.FileChange{{Status: "A", Path: "plan.md"}},
+				why:   "a plan outside the repository cannot be a path the branch diff lists"},
+			{name: "absolute plan without a known root", planFile: "/repo/plan.md",
+				files: []gitpkg.FileChange{{Status: "A", Path: "plan.md"}},
+				why:   "without a root an absolute plan cannot be matched, so the baseline is kept"},
+			{name: "absolute plans directory outside both checkouts",
+				root: "/repo/.loopai/worktrees/feature", sourceRoot: "/repo",
+				planFile: "/repo/.loopai/worktrees/feature/plans/one.md", plansDir: "/elsewhere/plans",
+				files: []gitpkg.FileChange{{Status: "A", Path: "plans/one.md"}, {Status: "A", Path: "plans/two.md"}},
+				why:   "a plans directory neither checkout holds names no path the branch diff lists"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				g := &stageGitStub{stats: gitpkg.DiffStats{Files: 3, Additions: 140, Deletions: 4}, files: tc.files,
+					root: fixturePath(tc.root)}
+				r, _, _ := newStageRunner(g)
+				r.SetStageSourceRoot(fixturePath(tc.sourceRoot))
+				r.cfg.PlanFile = fixturePath(tc.planFile)
+				if tc.plansDir != "" {
+					r.cfg.AppConfig = &config.Config{PlansDir: fixturePath(tc.plansDir)}
+				}
+				r.openStage(context.Background(), "tasks")
+				assert.Equal(t, &StageBaseline{Additions: 140, Deletions: 4}, r.record.StageBaseline, tc.why)
+			})
+		}
 	})
 
-	t.Run("name-status error stores none and is logged", func(t *testing.T) {
-		facts := &runFactsSourceStub{stats: gitpkg.DiffStats{Additions: 5}, filesErr: errors.New("bad base")}
-		r, _, log := newStageRunner(&stageGitStub{})
-		r.SetRunFactsSource(facts)
+	t.Run("symlinked absolute plan path matches the resolved root", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "docs", "plans"), 0o750))
+		link := filepath.Join(t.TempDir(), "link")
+		symlinkOrSkip(t, root, link)
+		g := &stageGitStub{stats: gitpkg.DiffStats{Additions: 10}, root: root,
+			files: []gitpkg.FileChange{{Status: "A", Path: "docs/plans/feature.md"}}}
+		r, _, _ := newStageRunner(g)
+		r.cfg.PlanFile = filepath.Join(link, "docs", "plans", "feature.md")
+		r.cfg.AppConfig = &config.Config{PlansDir: filepath.Join(link, "elsewhere")}
 		r.openStage(context.Background(), "tasks")
-		assert.Nil(t, r.record.StageBaseline)
+		assert.Nil(t, r.record.StageBaseline, "a plan reached through a symlink is still the run's plan")
+	})
+
+	t.Run("plans directory symlinked inside the repository matches its target", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "docs", "plans"), 0o750))
+		symlinkOrSkip(t, filepath.Join("docs", "plans"), filepath.Join(root, "plans"))
+		for name, plansDir := range map[string]string{"relative": "plans", "absolute": filepath.Join(root, "plans")} {
+			g := &stageGitStub{stats: gitpkg.DiffStats{Additions: 10}, root: root,
+				files: []gitpkg.FileChange{{Status: "A", Path: "docs/plans/one.md"}, {Status: "A", Path: "docs/plans/two.md"}}}
+			r, _, _ := newStageRunner(g)
+			r.cfg.PlanFile = filepath.Join(root, "plans", "one.md")
+			r.cfg.AppConfig = &config.Config{PlansDir: plansDir}
+			r.openStage(context.Background(), "tasks")
+			assert.Nil(t, r.record.StageBaseline, "%s: chain plans Git lists under the symlink's target are plans", name)
+		}
+	})
+
+	t.Run("a symlink listed under its own path still matches", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "docs", "plans"), 0o750))
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "notes"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "notes", "feature.md"), []byte("# plan\n"), 0o600))
+		symlinkOrSkip(t, filepath.Join("..", "..", "notes", "feature.md"), filepath.Join(root, "docs", "plans", "feature.md"))
+		g := &stageGitStub{stats: gitpkg.DiffStats{Additions: 10}, root: root,
+			files: []gitpkg.FileChange{{Status: "A", Path: "docs/plans/feature.md"}}}
+		r, _, _ := newStageRunner(g)
+		r.cfg.PlanFile = filepath.Join(root, "docs", "plans", "feature.md")
+		r.cfg.AppConfig = &config.Config{PlansDir: filepath.Join(root, "elsewhere")}
+		r.openStage(context.Background(), "tasks")
+		assert.Nil(t, r.record.StageBaseline, "Git lists a committed symlink under the link's own path")
+	})
+
+	t.Run("name-status error keeps the baseline and is logged", func(t *testing.T) {
+		g := &stageGitStub{stats: gitpkg.DiffStats{Additions: 5, Deletions: 1}, filesErr: errors.New("bad base")}
+		r, _, log := newStageRunner(g)
+		r.openStage(context.Background(), "tasks")
+		assert.Equal(t, &StageBaseline{Additions: 5, Deletions: 1}, r.record.StageBaseline,
+			"unproven pre-existing changes hide the vs tasks column rather than pass for a clean branch")
 		assert.Equal(t, &StageCursor{Stage: "tasks", Tree: "tree-1"}, r.record.StageCursor, "the stage still opens")
 		assert.Equal(t, 1, countStageFailures(log))
+	})
+
+	t.Run("unresolvable base stores none without a diff", func(t *testing.T) {
+		g := &stageGitStub{stats: gitpkg.DiffStats{Additions: 5}, unresolved: true}
+		r, _, log := newStageRunner(g)
+		r.openStage(context.Background(), "tasks")
+		assert.Nil(t, r.record.StageBaseline)
+		assert.Empty(t, g.bases, "nothing is diffed against a base that names no commit")
+		assert.Zero(t, countStageFailures(log))
+		assert.Equal(t, &StageCursor{Stage: "tasks", Tree: "tree-1"}, r.record.StageCursor, "the stage still opens")
+	})
+
+	t.Run("resolution error stores none and is logged", func(t *testing.T) {
+		g := &stageGitStub{stats: gitpkg.DiffStats{Additions: 5}, resolveErr: errors.New("git failed")}
+		r, _, log := newStageRunner(g)
+		r.openStage(context.Background(), "tasks")
+		assert.Nil(t, r.record.StageBaseline)
+		assert.Empty(t, g.bases)
+		assert.Equal(t, 1, countStageFailures(log))
+		assert.Equal(t, &StageCursor{Stage: "tasks", Tree: "tree-1"}, r.record.StageCursor, "the stage still opens")
 	})
 
 	t.Run("diff stats error stores none and is logged", func(t *testing.T) {
-		facts := &runFactsSourceStub{statsErr: errors.New("bad base")}
-		r, _, log := newStageRunner(&stageGitStub{})
-		r.SetRunFactsSource(facts)
+		g := &stageGitStub{statsErr: errors.New("bad base")}
+		r, _, log := newStageRunner(g)
 		r.openStage(context.Background(), "tasks")
 		assert.Nil(t, r.record.StageBaseline)
 		assert.Equal(t, &StageCursor{Stage: "tasks", Tree: "tree-1"}, r.record.StageCursor, "the stage still opens")
 		assert.Equal(t, 1, countStageFailures(log))
 	})
 
-	t.Run("no fact source stores none", func(t *testing.T) {
-		r, _, log := newStageRunner(&stageGitStub{})
+	t.Run("a stalled baseline ends at the stage timeout", func(t *testing.T) {
+		g := &stageGitStub{blockBaseline: true}
+		r, _, log := newStageRunner(g)
+		r.stageTimeout = 50 * time.Millisecond
 		r.openStage(context.Background(), "tasks")
 		assert.Nil(t, r.record.StageBaseline)
-		assert.Zero(t, countStageFailures(log))
+		assert.Equal(t, 1, countStageFailures(log))
+		assert.Equal(t, "tasks", r.record.StageCursor.Stage, "the stage still opens")
+	})
+
+	t.Run("a stalled baseline returns when the run is canceled", func(t *testing.T) {
+		g := &stageGitStub{blockBaseline: true}
+		r, _, log := newStageRunner(g)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			cancel()
+		}()
+		r.openStage(ctx, "tasks")
+		assert.Nil(t, r.record.StageCursor, "a stopping run opens no stage")
+		assert.Zero(t, g.snapshots, "no snapshot is taken after cancellation")
+		assert.Zero(t, countStageFailures(log), "cancellation is not a measurement failure")
+	})
+
+	t.Run("reports disabled measure nothing", func(t *testing.T) {
+		g := &stageGitStub{stats: gitpkg.DiffStats{Additions: 5}}
+		r, _, _ := newStageRunner(g)
+		r.cfg.ReportEnabled = false
+		r.openStage(context.Background(), "tasks")
+		r.closeStage(context.Background())
+		assert.Zero(t, g.snapshots)
+		assert.Empty(t, g.resolves)
+		assert.Empty(t, g.bases)
+		assert.False(t, r.record.hasStageData())
 	})
 }
 
@@ -462,8 +662,8 @@ func TestRunnerStageFieldsSurviveRecordRebuilds(t *testing.T) {
 		stored := stageRecordFields()
 		stored.Version, stored.Branch = runRecordVersion, "feature"
 		store := &runRecordMemoryStore{found: true, record: stored}
-		r := &Runner{cfg: Config{Mode: ModeFull, PlanFile: "plan.md"}, log: newMockLogger(), recordStore: store,
-			git: &checkpointGit{branch: "feature"}}
+		r := &Runner{cfg: Config{Mode: ModeFull, PlanFile: "plan.md", ReportEnabled: true}, log: newMockLogger(),
+			recordStore: store, git: &checkpointGit{branch: "feature"}}
 		r.startRunRecord()
 		assertStageFields(t, want, r.record)
 
@@ -472,17 +672,16 @@ func TestRunnerStageFieldsSurviveRecordRebuilds(t *testing.T) {
 		assertStageFields(t, want, store.record)
 
 		// the next stage change measures from the stored cursor and leaves the baseline alone
-		g := &stageGitStub{numstat: map[string][]gitpkg.FileStat{"tree-9>tree-1": {{Path: "pkg/x_test.go", Additions: 6, Deletions: 2}}}}
-		facts := &runFactsSourceStub{stats: gitpkg.DiffStats{Additions: 900}}
+		g := &stageGitStub{numstat: map[string][]gitpkg.FileStat{"tree-9>tree-1": {{Path: "pkg/x_test.go", Additions: 6, Deletions: 2}}},
+			stats: gitpkg.DiffStats{Additions: 900}}
 		r.SetStageGit(g)
-		r.SetRunFactsSource(facts)
 		r.openStage(context.Background(), stageTasks)
 		assert.Equal(t, []string{"tree-9>tree-1"}, g.numstats)
 		assert.Equal(t, []StageChange{{Stage: "tasks", Code: 12, Deleted: 3}, {Stage: "codex:first", Tests: 10, Deleted: 2, Partial: true}},
 			r.record.Stages, "the stored stage gets the lines changed since its stored snapshot")
 		assert.Equal(t, &StageCursor{Stage: "tasks", Tree: "tree-1"}, r.record.StageCursor)
 		assert.Equal(t, want.StageBaseline, r.record.StageBaseline)
-		assert.Empty(t, facts.bases, "a resumed record measures no new baseline")
+		assert.Empty(t, g.resolves, "a resumed record measures no new baseline")
 	})
 
 	t.Run("reconciled review resume", func(t *testing.T) {
@@ -490,7 +689,7 @@ func TestRunnerStageFieldsSurviveRecordRebuilds(t *testing.T) {
 		stored.Version, stored.Branch = runRecordVersion, "feature"
 		stored.External = []ExternalReviewerRecord{{Key: "codex:first"}, {Key: "claude:second"}}
 		store := &runRecordMemoryStore{found: true, record: stored}
-		cfg := Config{Mode: ModeReview, PlanFile: "plan.md", ExternalReviewers: []config.ReviewerSpec{
+		cfg := Config{Mode: ModeReview, PlanFile: "plan.md", ReportEnabled: true, ExternalReviewers: []config.ReviewerSpec{
 			{Provider: "codex", ModelSpec: "first"}, {Provider: "claude", ModelSpec: "second"},
 		}}
 		r := &Runner{cfg: cfg, log: newMockLogger(), recordStore: store, git: &checkpointGit{branch: "feature"},
@@ -501,17 +700,91 @@ func TestRunnerStageFieldsSurviveRecordRebuilds(t *testing.T) {
 		assertStageFields(t, want, store.record)
 	})
 
+	t.Run("interrupted review-mode record without a checkpoint", func(t *testing.T) {
+		stored := stageRecordFields()
+		stored.Version, stored.Branch, stored.Mode = runRecordVersion, "feature", ModeCodexOnly
+		stored.External = []ExternalReviewerRecord{{Key: "codex:first"}}
+		store := &runRecordMemoryStore{found: true, record: stored}
+		r := &Runner{cfg: Config{Mode: ModeCodexOnly, ReportEnabled: true}, log: newMockLogger(), recordStore: store,
+			git: &checkpointGit{branch: "feature"}, resumeReady: true}
+		r.startRunRecord()
+		assert.Empty(t, r.record.External, "review outcomes without a checkpoint are discarded")
+		assertStageFields(t, want, r.record)
+		assertStageFields(t, want, store.record)
+
+		// the restarted reviewer measures the interrupted one's uncommitted edits from the stored cursor
+		g := &stageGitStub{numstat: map[string][]gitpkg.FileStat{"tree-9>tree-1": {{Path: "pkg/fix.go", Additions: 30}}}}
+		r.SetStageGit(g)
+		r.openStage(context.Background(), "codex:first")
+		assert.Equal(t, []StageChange{{Stage: "tasks", Code: 12, Deleted: 3}, {Stage: "codex:first", Code: 30, Tests: 4, Partial: true}},
+			r.record.Stages)
+		assert.Equal(t, &StageCursor{Stage: "codex:first", Tree: "tree-1"}, r.record.StageCursor)
+	})
+
+	t.Run("finished or foreign review-mode record is not carried", func(t *testing.T) {
+		finished := stageRecordFields()
+		finished.StageCursor = nil
+		foreign := stageRecordFields()
+		foreign.Mode = ModeReview
+		for name, stored := range map[string]RunRecord{"finished run": finished, "another mode": foreign} {
+			t.Run(name, func(t *testing.T) {
+				stored.Version, stored.Branch = runRecordVersion, "feature"
+				if stored.Mode == "" {
+					stored.Mode = ModeCodexOnly
+				}
+				store := &runRecordMemoryStore{found: true, record: stored}
+				r := &Runner{cfg: Config{Mode: ModeCodexOnly, ReportEnabled: true}, log: newMockLogger(), recordStore: store,
+					git: &checkpointGit{branch: "feature"}, resumeReady: true}
+				r.startRunRecord()
+				assert.False(t, r.record.hasStageData())
+			})
+		}
+	})
+
 	t.Run("reconciled full-mode resume", func(t *testing.T) {
 		stored := stageRecordFields()
 		stored.Version, stored.Branch = runRecordVersion, "feature"
 		stored.External = []ExternalReviewerRecord{{Key: "codex:first"}}
 		store := &runRecordMemoryStore{found: true, record: stored}
-		r := &Runner{cfg: Config{Mode: ModeFull, PlanFile: "plan.md"}, log: newMockLogger(), recordStore: store,
-			git: &checkpointGit{branch: "feature"}, resume: reviewResume{skipInternal: true}}
+		r := &Runner{cfg: Config{Mode: ModeFull, PlanFile: "plan.md", ReportEnabled: true}, log: newMockLogger(),
+			recordStore: store, git: &checkpointGit{branch: "feature"}, resume: reviewResume{skipInternal: true}}
 		r.startRunRecord()
 		r.adoptLoadedRunRecord()
 		assert.Empty(t, r.record.External)
 		assertStageFields(t, want, r.record)
+	})
+
+	t.Run("a resume with reports disabled drops the stage data", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mode   Mode
+			resume reviewResume
+		}{
+			{name: "full mode", mode: ModeFull},
+			{name: "review mode with a checkpoint", mode: ModeCodexOnly, resume: reviewResume{skipInternal: true}},
+			{name: "review mode without a checkpoint", mode: ModeCodexOnly},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stored := stageRecordFields()
+				stored.Version, stored.Branch, stored.Mode = runRecordVersion, "feature", tc.mode
+				store := &runRecordMemoryStore{found: true, record: stored}
+				r := &Runner{cfg: Config{Mode: tc.mode, PlanFile: "plan.md"}, log: newMockLogger(), recordStore: store,
+					git: &checkpointGit{branch: "feature"}, resume: tc.resume, resumeReady: tc.mode != ModeFull}
+				r.startRunRecord()
+				assert.False(t, r.record.hasStageData(), "an unmeasured invocation keeps no cursor to close")
+				assert.False(t, store.record.hasStageData(), "the stored cursor is dropped, not left for a later run")
+
+				// a later report-enabled run on the branch starts over instead of resuming the old cursor
+				later := &Runner{cfg: Config{Mode: tc.mode, PlanFile: "plan.md", ReportEnabled: true}, log: newMockLogger(),
+					recordStore: store, git: &checkpointGit{branch: "feature"}, resumeReady: tc.mode != ModeFull}
+				g := &stageGitStub{}
+				later.SetStageGit(g)
+				later.startRunRecord()
+				later.openStage(context.Background(), "codex:first")
+				assert.Empty(t, g.numstats, "no edit is charged to the dropped cursor's stage")
+				assert.Equal(t, &StageCursor{Stage: "codex:first", Tree: "tree-1"}, later.record.StageCursor)
+			})
+		}
 	})
 }
 

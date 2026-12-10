@@ -88,7 +88,10 @@ func (r *Runner) collectRunFacts(ctx context.Context) RunFacts {
 
 // boundTaskOverview caps the overview at taskOverviewRuneCap runes on a rune boundary, appending
 // truncatedRecordMarker when it cuts, and closes a fenced block left open, whether by the cut or by
-// the plan itself, so the overview cannot swallow the report sections inserted after it.
+// the plan itself, so the quoted overview does not render its own last lines and the truncation
+// marker as code. It then contains raw HTML left open, which the quote cannot contain: the page would
+// otherwise read the result and every later report section as comment text, as attribute text, or
+// inside a table cell the cut left open.
 func boundTaskOverview(overview string) string {
 	truncated := false
 	if utf8.RuneCountInString(overview) > taskOverviewRuneCap {
@@ -103,6 +106,7 @@ func boundTaskOverview(overview string) string {
 	if closer := plan.UnclosedFence(overview); closer != "" {
 		overview = strings.TrimSuffix(overview, "\n") + "\n" + closer
 	}
+	overview = containOverviewHTML(overview)
 	if truncated {
 		overview += truncatedRecordMarker
 	}

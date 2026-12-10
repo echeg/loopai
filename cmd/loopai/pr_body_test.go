@@ -95,13 +95,13 @@ func TestReportPRBody(t *testing.T) {
 		{name: "empty summary", report: "## Summary\n", full: statsText, trimmed: statsText, ok: true},
 		{name: "facts-only report", report: factsOnlyPRReport("")},
 		{name: "facts-only report with the plan task block", report: factsOnlyPRReport(
-			"**Task (from the plan):**\n\nShip the feature.\n\n**Result:**\n\n")},
+			"**Task (from the plan):**\n\n> Ship the feature.\n\n**Result:**\n\n")},
 		{
 			name: "assessed summary keeps the task block",
-			report: "## Summary\n**Task (from the plan):**\n\nShip the feature.\n\n**Result:**\n\nDelivered.\n" +
+			report: "## Summary\n**Task (from the plan):**\n\n> Ship the feature.\n\n**Result:**\n\nDelivered.\n" +
 				"## Change scope\n| stage |\n|---|\n| tasks |",
-			full:    "**Task (from the plan):**\n\nShip the feature.\n\n**Result:**\n\nDelivered.\n\n" + statsText,
-			trimmed: "**Task (from the plan):**\n\nShip the feature.\n\n**Result:**\n\nDelivered.\n\n" + statsText,
+			full:    "**Task (from the plan):**\n\n> Ship the feature.\n\n**Result:**\n\nDelivered.\n\n" + statsText,
+			trimmed: "**Task (from the plan):**\n\n> Ship the feature.\n\n**Result:**\n\nDelivered.\n\n" + statsText,
 			ok:      true,
 		},
 	}
@@ -202,6 +202,106 @@ func TestSplitReportSectionsFenceBoundaries(t *testing.T) {
 		assert.Equal(t, []reportSection{{heading: "Summary", body: "Actual."}},
 			splitReportSections("```not`a-fence\n## Summary\nActual."))
 	})
+	t.Run("unclosed fence line indented four columns hides no heading", func(t *testing.T) {
+		// an indented code example quoting a lone fence line, as a Summary explaining Markdown may show
+		report := "# Report: Feature\n## Summary\nAn opener such as\n\n    ~~~\n\nis indented code.\n" +
+			"## Risk\nlow\n## Validation\npassed"
+		assert.Equal(t, []reportSection{
+			{heading: "Summary", body: "An opener such as\n\n    ~~~\n\nis indented code."},
+			{heading: "Risk", body: "low"},
+			{heading: "Validation", body: "passed"},
+		}, splitReportSections(report))
+		assert.Equal(t, "low", reportRiskLevel(report))
+		assert.Equal(t, "An opener such as\n\n    ~~~\n\nis indented code.", reportSummary(report))
+	})
+	t.Run("fence lines indented four columns in separate sections do not pair", func(t *testing.T) {
+		// CommonMark reads each as indented code, so neither hides the sections between them
+		for name, summary := range map[string]string{
+			"without a task block": "Delivered.\n\n    ~~~\n",
+			"with a task block":    "**Task (from the plan):**\n\n> Ship it.\n\n**Result:**\n\nDelivered.\n\n    ~~~\n",
+		} {
+			report := "# Report: Feature\n## Summary\n" + summary + "## Change scope\nFiles.\n## Risk\nhigh: migration\n" +
+				"## Validation\nThe marker\n\n    ~~~\n\nagain."
+			var headings []string
+			for _, section := range splitReportSections(report) {
+				headings = append(headings, section.heading)
+			}
+			assert.Equal(t, []string{"Summary", "Change scope", "Risk", "Validation"}, headings, name)
+			assert.Equal(t, "high", reportRiskLevel(report), name)
+			assert.Equal(t, "Delivered.\n\n    ~~~", reportSummary(report), name)
+		}
+	})
+	t.Run("list item fence lines are read at the item's indentation", func(t *testing.T) {
+		// CommonMark reads a list item's fence relative to the item's content column, so an opener
+		// four columns deep and a closer two deep pair, and a column-0 line ends an item's open fence
+		for name, summary := range map[string]string{
+			"opener four deep, closer two deep": "- Example output:\n    ~~~text\n    sample\n  ~~~\n",
+			"closer four deep":                  "- Run:\n  ~~~\n  make\n    ~~~\n",
+			"fence ended by the item":           "- Run:\n  ~~~\n  make\n",
+		} {
+			report := "# Report: Feature\n## Summary\n" + summary + "## Change scope\nFiles.\n## Risk\nhigh: migration\n" +
+				"## Validation\npassed"
+			var headings []string
+			for _, section := range splitReportSections(report) {
+				headings = append(headings, section.heading)
+			}
+			assert.Equal(t, []string{"Summary", "Change scope", "Risk", "Validation"}, headings, name)
+			assert.Equal(t, "high", reportRiskLevel(report), name)
+			assert.Equal(t, strings.TrimSuffix(summary, "\n"), reportSummary(report), name)
+		}
+	})
+	t.Run("heading inside an HTML comment is no section", func(t *testing.T) {
+		report := "# Report: Feature\n## Summary\nDone.\n<!--\n## Risk\nlow\n-->\n## Risk\nhigh"
+		assert.Equal(t, "high", reportRiskLevel(report))
+	})
+}
+
+// TestReportConsumersReadTaskBlockFences passes reports carrying a plan-overview task block, quoted
+// line by line as the processor inserts it, through the PR body and journal summary. Unquoted, each
+// overview left a block open that a CommonMark renderer ran past the result label.
+func TestReportConsumersReadTaskBlockFences(t *testing.T) {
+	for _, tc := range []struct{ name, overview string }{
+		{name: "heading inside a fence opened four columns deep",
+			overview: "> Intro.\n>\n>     ```sh\n> ## Risk\n> Plan risk.\n>     ```"},
+		{name: "closer indented within three columns of its opener",
+			overview: "> Intro.\n>\n>   ```sh\n>   make test\n>      ```\n> After."},
+		{name: "column-0 closer of a fence opened four columns deep",
+			overview: "> Intro.\n>\n>     ```sh\n> ```\n> After."},
+		{name: "list item fence closed at column 0",
+			overview: "> - Run:\n>   ```sh\n>   make\n> ```\n> After."},
+		{name: "unclosed HTML comment",
+			overview: "> Text\n> <!--"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := "# Report: Feature\n## Summary\n**Task (from the plan):**\n\n" + tc.overview +
+				"\n\n**Result:**\nDelivered.\n## Evidence\nProof.\n## Risk\nActual risk.\n## Validation\npassed"
+
+			assert.Equal(t, "Delivered.", reportSummary(report), "the journal summary is the result alone")
+			full, _, ok := reportPRBody(report, git.DiffStats{})
+			require.True(t, ok)
+			assert.True(t, strings.HasPrefix(full, "**Task (from the plan):**\n\n"+tc.overview+"\n\n**Result:**\nDelivered.\n\n"),
+				"the Summary keeps the whole task block and the result: %q", full)
+			assert.Contains(t, full, "\n\n## Evidence\n\nProof.\n\n## Risk\n\nActual risk.\n\n")
+			assert.NotContains(t, full, "## Risk\n\nPlan risk.", "the plan's own heading is no report section")
+			assert.Contains(t, full, "<details><summary>Validation</summary>\n\npassed\n\n</details>")
+		})
+	}
+}
+
+// TestReportConsumersTaskLabelWithoutResult covers a Summary that opens with the task label and has no
+// result label of its own: a result label in a later section must not join fence lines indented four
+// columns in Change scope and Validation into one fence that hides Risk between them.
+func TestReportConsumersTaskLabelWithoutResult(t *testing.T) {
+	report := "# Report: Feature\n## Summary\n**Task (from the plan):**\n\nShip it.\n## Change scope\nFiles.\n\n    ~~~\n\n" +
+		"## Risk\nhigh: migration\n## Validation\n    ~~~\n\n**Result:**\npassed"
+	sections := splitReportSections(report)
+	headings := make([]string, 0, len(sections))
+	for _, section := range sections {
+		headings = append(headings, section.heading)
+	}
+	assert.Equal(t, []string{"Summary", "Change scope", "Risk", "Validation"}, headings)
+	assert.Equal(t, "high", reportRiskLevel(report))
+	assert.Equal(t, "**Task (from the plan):**\n\nShip it.", reportSummary(report), "no result label: the whole Summary")
 }
 
 func TestReportRiskLevel(t *testing.T) {
