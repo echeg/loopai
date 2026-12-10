@@ -82,7 +82,7 @@ event type they do not know; new types may be added without a version change.
 | `review` | `kind` (`internal`, `external`, `custom`, `evaluation`), `iteration`, `label` |
 | `usage` | `provider`, `model`, `phase`, `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, and `cost_usd` when the provider reported a cost |
 | `finalize` | `mode`, `status_note`, `pr_url`, `merged`, `incomplete` |
-| `report` | `summary` (the report's Summary section, at most 4 KiB), `risk` |
+| `report` | `summary` (the result part of the report's Summary section, without the task block loopai inserts from the plan's Overview, at most 4 KiB), `risk` |
 | `finish` | `status` (`succeeded`, `failed`, `stopped`), `reason`, `exit_code` (`0`, `1`, `2`) |
 
 For a foreground run `attempt_start.plan` and `attempt_start.worktree_plan` are the same absolute
@@ -145,7 +145,7 @@ exist yet at the moment a reader sees that event: read it once the loopai proces
 | `commit` | The commit the branch was left at. |
 | `worktree_kept` | Empty for a foreground run. |
 | `report` | The completion report (Markdown, at most 256 KiB), when the run produced one. |
-| `report_summary` | The report's Summary section, at most 4 KiB. |
+| `report_summary` | The result part of the report's Summary section, without the task block loopai inserts from the plan's Overview, at most 4 KiB. |
 | `risk` | The report's risk level. |
 | `finalize` | `{"mode","status_note","pr_url","merged","incomplete"}`, the close-out result. |
 | `plan_moved` | Whether the plan was archived to `docs/plans/completed/`. |

@@ -11,10 +11,10 @@ The report must use exactly these eleven sections (the report title and ten leve
 <one metadata line containing the plan, branch, base, mode, executor, task model, review model, start time, and finish time>
 
 ## Summary
-Summarize what was delivered and include the supplied phase durations. The finish timestamp and timing snapshot cover work through finalize, including any base sync, before report assessment and archival. When the facts record a finalize base sync, state its result; changes the sync merged in from origin/{{FINALIZE_BASE}} are not part of the delivered work.
+Summarize what was delivered and include the supplied phase durations. Do not restate the task: loopai inserts the plan's Overview at the top of this section itself, so write only the result. The finish timestamp and timing snapshot cover work through finalize, including any base sync, before report assessment and archival. When the facts record a finalize base sync, state its result; changes the sync merged in from origin/{{FINALIZE_BASE}} are not part of the delivered work.
 
 ## Change scope
-Describe the changed files, commits, and diff size from the supplied facts.
+Describe the changed files, commits, and diff size from the supplied facts. Do not reproduce the stage changes table: loopai inserts it at the top of this section itself. You may cite its numbers, for example when one stage changed far more lines than the tasks did.
 
 ## Evidence
 Show before/after proof of the delivered change: the specific test, command output, or behavior that failed before and passes now, drawn from the supplied validation facts and the diff. Write the literal `none` when the facts carry no such evidence. Never invent a test run.

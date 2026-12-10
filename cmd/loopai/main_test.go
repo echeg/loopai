@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -2078,6 +2079,8 @@ printf '%s\n' '{"type":"result","result":""}'
 			TaskModel: "codex:gpt-6.2-astra:medium", ReviewModel: "claude:opus:high",
 			ReviewFirstPrompt: "first review {{agent:scanner}}",
 			CustomAgents:      []config.CustomAgent{{Name: "scanner", Prompt: "scan the diff"}},
+			// stages are measured only for a report, which is the table's one reader
+			ReportEnabled: true,
 		},
 		Colors: testColors(), BaseRef: "master", Outcome: &planExecutionOutcome{},
 	})
@@ -2091,6 +2094,19 @@ printf '%s\n' '{"type":"result","result":""}'
 	require.NoError(t, err)
 	assert.Contains(t, string(prompts), "Use the Task tool to launch a general-purpose agent")
 	assert.NotContains(t, string(prompts), "spawn_agent(", "a claude review block must not receive codex agent syntax")
+
+	// createRunner wires the run's Git service as the stage source, so the review run's record
+	// carries its measured stage and finalize left no stage open
+	records, err := filepath.Glob(filepath.Join(dir, ".loopai", "progress", "*.run.json"))
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	data, err := os.ReadFile(records[0])
+	require.NoError(t, err)
+	var record processor.RunRecord
+	require.NoError(t, json.Unmarshal(data, &record))
+	require.NotEmpty(t, record.Stages)
+	assert.Equal(t, "internal review", record.Stages[0].Stage)
+	assert.Nil(t, record.StageCursor)
 }
 
 func TestSetOrcaCleanupStopsReporterOnForceExit(t *testing.T) {
@@ -6484,11 +6500,36 @@ func writeExecutable(t *testing.T, path, content string) {
 	require.NoError(t, err)
 }
 
+// writeCmuxArgvStub writes a cmux stub into binDir that appends each call's arguments as one line to
+// $CMUX_ARGV_LOG, warmed up so its first timed call is not its first exec.
+func writeCmuxArgvStub(t *testing.T, binDir string) {
+	t.Helper()
+	stub := filepath.Join(binDir, "cmux")
+	writeExecutable(t, stub, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+	warmUpCmuxStub(t, stub)
+}
+
+// warmUpCmuxStub executes a freshly written cmux stub once, outside any timed call. cmux bounds most
+// calls by its 2s execTimeout, and on macOS the first exec of a new file is scanned first, which took
+// over a second on an idle machine and longer under a loaded full suite: a timed-out call is killed
+// before the stub records its argv, so the test reads a call that was made as one that never was.
+// The warm-up logs to the null device and its exit status, the stub's own, is ignored.
+func warmUpCmuxStub(t *testing.T, stub string) {
+	t.Helper()
+	warmUp := exec.CommandContext(t.Context(), stub, "warm-up")
+	warmUp.Env = append(os.Environ(), "CMUX_ARGV_LOG="+os.DevNull)
+	_ = warmUp.Run()
+}
+
+// cancelWhenPathExists cancels once path appears. The fallback deadline only keeps a test from
+// hanging when the path never appears: it starts before the run's own setup, which under a loaded
+// full suite can take several seconds, so a short deadline would cancel before the stub writes the
+// files a test then asserts on. It stays below the 30s the hanging stubs sleep.
 func cancelWhenPathExists(cancel context.CancelFunc, path string) {
 	go func() {
 		ticker := time.NewTicker(5 * time.Millisecond)
 		defer ticker.Stop()
-		timer := time.NewTimer(5 * time.Second)
+		timer := time.NewTimer(20 * time.Second)
 		defer timer.Stop()
 		for {
 			if _, err := os.Stat(path); err == nil {
@@ -7261,7 +7302,7 @@ func TestExecutePlan_DashboardStartupFailureDoesNotPersistPill(t *testing.T) {
 
 	binDir := t.TempDir()
 	argvLog := filepath.Join(binDir, "argv.log")
-	writeExecutable(t, filepath.Join(binDir, "cmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+	writeCmuxArgvStub(t, binDir)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CMUX_WORKSPACE_ID", "ws-1")
 	t.Setenv("CMUX_ARGV_LOG", argvLog)
@@ -7556,7 +7597,7 @@ func TestRunDispatchesMergeCloseoutBeforeExecutionDependencies(t *testing.T) {
 func TestRunClearsStaleCmuxStatusBeforeConfigFailure(t *testing.T) {
 	binDir := t.TempDir()
 	argvLog := filepath.Join(binDir, "cmux-argv.log")
-	writeExecutable(t, filepath.Join(binDir, "cmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+	writeCmuxArgvStub(t, binDir)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CMUX_WORKSPACE_ID", "ws-1")
 	t.Setenv("CMUX_ARGV_LOG", argvLog)
@@ -7573,7 +7614,7 @@ func TestRunClearsStaleCmuxStatusBeforeConfigFailure(t *testing.T) {
 func TestRunClearsStaleCmuxStatusBeforeFlagValidationFailure(t *testing.T) {
 	binDir := t.TempDir()
 	argvLog := filepath.Join(binDir, "cmux-argv.log")
-	writeExecutable(t, filepath.Join(binDir, "cmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+	writeCmuxArgvStub(t, binDir)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CMUX_WORKSPACE_ID", "ws-1")
 	t.Setenv("CMUX_ARGV_LOG", argvLog)
@@ -7598,7 +7639,7 @@ func TestRunWatchOnlyPreservesStaleCmuxStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			binDir := t.TempDir()
 			argvLog := filepath.Join(binDir, "cmux-argv.log")
-			writeExecutable(t, filepath.Join(binDir, "cmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+			writeCmuxArgvStub(t, binDir)
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("CMUX_WORKSPACE_ID", "ws-1")
 			t.Setenv("CMUX_ARGV_LOG", argvLog)
@@ -7626,7 +7667,7 @@ func TestRunWatchOnlyPreservesStaleCmuxStatus(t *testing.T) {
 func TestClearStaleCmuxStatusSkipsConfigUtilities(t *testing.T) {
 	binDir := t.TempDir()
 	argvLog := filepath.Join(binDir, "cmux-argv.log")
-	writeExecutable(t, filepath.Join(binDir, "cmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+	writeCmuxArgvStub(t, binDir)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CMUX_WORKSPACE_ID", "ws-1")
 	t.Setenv("CMUX_ARGV_LOG", argvLog)
@@ -7674,7 +7715,7 @@ func TestHandleEarlyFlags(t *testing.T) {
 	t.Run("clear_inside_cmux_runs_expected_command", func(t *testing.T) {
 		binDir := t.TempDir()
 		argvLog := filepath.Join(binDir, "argv.log")
-		writeExecutable(t, filepath.Join(binDir, "cmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+		writeCmuxArgvStub(t, binDir)
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		t.Setenv("CMUX_WORKSPACE_ID", "ws-1")
 		t.Setenv("CMUX_ARGV_LOG", argvLog)
@@ -8631,7 +8672,7 @@ func TestRunWithWorktree(t *testing.T) {
 		wtCleanup := &cleanupHolder{}
 		binDir := t.TempDir()
 		argvLog := filepath.Join(binDir, "cmux-argv.log")
-		writeExecutable(t, filepath.Join(binDir, "cmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+		writeCmuxArgvStub(t, binDir)
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		t.Setenv("CMUX_WORKSPACE_ID", "ws-1")
 		t.Setenv("CMUX_ARGV_LOG", argvLog)
@@ -12791,7 +12832,8 @@ func cmuxAutoSpawnStub(t *testing.T, statusOutput string, queryExitCode, spawnEx
 	clearCmuxEnvOptions(t)
 	binDir := t.TempDir()
 	argvLog := filepath.Join(binDir, "cmux-argv.log")
-	writeExecutable(t, filepath.Join(binDir, "cmux"), fmt.Sprintf(`#!/bin/sh
+	stub := filepath.Join(binDir, "cmux")
+	writeExecutable(t, stub, fmt.Sprintf(`#!/bin/sh
 for a in "$@"; do printf '%%s\n' "$a" >> "$CMUX_ARGV_LOG"; done
 if [ "$1" = "list-status" ]; then
   printf '%%s' "$CMUX_STATUS_OUTPUT"
@@ -12799,6 +12841,7 @@ if [ "$1" = "list-status" ]; then
 fi
 exit %d
 `, queryExitCode, spawnExitCode))
+	warmUpCmuxStub(t, stub)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CMUX_ARGV_LOG", argvLog)
 	t.Setenv("CMUX_STATUS_OUTPUT", statusOutput)
@@ -13903,7 +13946,7 @@ func TestPrepareStaleCmuxStatusDefersForHandOff(t *testing.T) {
 		t.Helper()
 		binDir := t.TempDir()
 		argvLog := filepath.Join(binDir, "cmux-argv.log")
-		writeExecutable(t, filepath.Join(binDir, "cmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CMUX_ARGV_LOG\"\n")
+		writeCmuxArgvStub(t, binDir)
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		t.Setenv("CMUX_WORKSPACE_ID", "ws-1")
 		t.Setenv("CMUX_ARGV_LOG", argvLog)
@@ -14874,7 +14917,7 @@ case "$1 $2" in
   fail) printf 'lint\tpass\t1m\thttps://ci.example/2\nbuild\tfail\t1m\thttps://ci.example/1\n'; exit 1 ;;
   nochecks) printf "no checks reported on the 'feature' branch\n" >&2; exit 1 ;;
   late) if [ "$n" -lt 2 ]; then printf "no checks reported on the 'feature' branch\n" >&2; exit 1; fi; exit 0 ;;
-  hang) exec sleep 5 ;;
+  hang) exec sleep 30 ;;
   slow) sleep 0.3; exit 0 ;;
   esac ;;
 "pr merge")
@@ -15122,7 +15165,7 @@ func TestRunFinalizeCloseout(t *testing.T) {
 
 		require.Error(t, res.incomplete)
 		assert.Equal(t, "PR checks did not finish within 300ms", res.incomplete.Error())
-		assert.Less(t, time.Since(start), 4*time.Second, "the timeout must stop gh pr checks --watch")
+		assert.Less(t, time.Since(start), 15*time.Second, "the timeout must stop gh pr checks --watch")
 		assert.False(t, res.merged)
 	})
 
@@ -15347,7 +15390,7 @@ func TestOpenFinalizePRStops(t *testing.T) {
 			res := runFinalizeCloseout(ctx, f.request(tc.mode), synced, "", log)
 
 			require.EqualError(t, res.incomplete, tc.wantErr)
-			assert.Less(t, time.Since(start), 4*time.Second, "a stop must not wait out a hanging gh call")
+			assert.Less(t, time.Since(start), 15*time.Second, "a stop must not wait out a hanging gh call")
 			assert.Equal(t, tc.wantPROpened, res.prOpened)
 			assert.False(t, res.merged)
 			calls := f.ghCalls(t)

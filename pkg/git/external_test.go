@@ -1225,7 +1225,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		eb, err := newExternalBackend(dir, "git")
 		require.NoError(t, err)
 
-		stats, err := eb.diffStats("master", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "master", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, DiffStats{}, stats)
 	})
@@ -1235,7 +1235,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		eb, err := newExternalBackend(dir, "git")
 		require.NoError(t, err)
 
-		stats, err := eb.diffStats("nonexistent", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "nonexistent", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, DiffStats{}, stats)
 	})
@@ -1252,7 +1252,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		_, err = eb.run("checkout", "master")
 		require.NoError(t, err)
 
-		stats, err := eb.diffStats("master", "feature")
+		stats, err := eb.diffStats(t.Context(), "master", "feature")
 		require.NoError(t, err)
 		assert.Equal(t, DiffStats{Files: 1, Additions: 2}, stats)
 	})
@@ -1267,7 +1267,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		require.NoError(t, eb.add("new.txt"))
 		require.NoError(t, eb.commit("add new file"))
 
-		stats, err := eb.diffStats("master", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "master", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.Files)
 		assert.Equal(t, 3, stats.Additions)
@@ -1284,7 +1284,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		require.NoError(t, eb.add("README.md"))
 		require.NoError(t, eb.commit("modify readme"))
 
-		stats, err := eb.diffStats("master", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "master", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.Files)
 		assert.Equal(t, 2, stats.Additions)
@@ -1305,7 +1305,7 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		require.NoError(t, eb.add("README.md"))
 		require.NoError(t, eb.commit("add and modify"))
 
-		stats, err := eb.diffStats("master", "HEAD")
+		stats, err := eb.diffStats(t.Context(), "master", "HEAD")
 		require.NoError(t, err)
 		assert.Equal(t, 2, stats.Files)
 		assert.Equal(t, 8, stats.Additions) // 5 from new.txt + 3 from README.md
@@ -1594,4 +1594,35 @@ func TestExternalBackend_CustomCommand(t *testing.T) {
 
 		_ = eb.getDefaultBranch()
 	})
+}
+
+func TestParseNumstatZ(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    []FileStat
+		wantErr string
+	}{
+		{name: "empty", input: "", want: nil},
+		{name: "plain records", input: "3\t1\ta.go\x0010\t0\tdir/b.md\x00",
+			want: []FileStat{{Path: "a.go", Additions: 3, Deletions: 1}, {Path: "dir/b.md", Additions: 10}}},
+		{name: "binary", input: "-\t-\timg.png\x00", want: []FileStat{{Path: "img.png"}}},
+		{name: "rename", input: "2\t1\t\x00old.go\x00new.go\x005\t0\tc.go\x00",
+			want: []FileStat{{Path: "new.go", Additions: 2, Deletions: 1}, {Path: "c.go", Additions: 5}}},
+		{name: "truncated rename", input: "2\t1\t\x00old.go", wantErr: "missing paths"},
+		{name: "missing tab", input: "garbage\x00", wantErr: "parse numstat record"},
+		{name: "bad count", input: "x\t1\ta.go\x00", wantErr: "parse numstat count"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseNumstatZ([]byte(tt.input))
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }

@@ -144,6 +144,10 @@ type Runner struct {
 	checkpoints         ReviewCheckpointStore
 	recordStore         RunRecordStore
 	factsSource         RunFactsSource
+	stageGit            StageGit
+	stageSourceRoot     string        // root of the invoking checkout when the run executes in a linked worktree
+	stageTimeout        time.Duration // overrides stageSnapshotTimeout when positive
+	stageFailureLogged  bool
 	record              RunRecord
 	loadedRecord        bool
 	currentTasks        TaskRunRecord
@@ -294,6 +298,9 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 	externalPhase := phase.NewExternalReviewPhase(phase.ExternalReviewPhaseOpts{
 		Cfg: phaseCfg, Log: log, Reviewers: reviewers, Review: review,
 		Policy: policy, Prompts: prompts, Breaks: breaks, Git: git, Deps: deps, PhaseHolder: holder, IterationDelay: iterDelay,
+		OnReviewerStart: func(ctx context.Context, reviewer phase.ExternalReviewer, _ string) {
+			runner.openStage(ctx, reviewer.Key())
+		},
 		OnReviewerDone: func(ctx context.Context, done phase.ReviewerCompletion) error {
 			return runner.onReviewerDone(ctx, done)
 		},
@@ -452,6 +459,7 @@ func (r *Runner) runFull(ctx context.Context) error {
 	r.phaseHolder.Set(status.PhaseTask)
 	r.log.PrintRaw("starting task execution phase\n")
 
+	r.openStage(ctx, stageTasks)
 	if err := r.phases.task.Run(ctx); err != nil {
 		r.invalidateReviewAfterTask(headBeforeTask, headBeforeTaskErr, reviewInvalidated)
 		if errors.Is(err, ErrUserAborted) {
@@ -496,6 +504,8 @@ func (r *Runner) afterTaskReview(ctx context.Context, taskNum int, headBefore st
 		r.reviewScope.ClearReviewScope()
 		r.perTaskReview = false
 		r.phases.external.SetResume(r.resume.completedReviewers, r.resume.hadFindings)
+		// the next task segment starts here, so the reviewer rows end where the block ends
+		r.openStage(ctx, stageTasks)
 	}()
 
 	before := r.diffFingerprint()
@@ -617,6 +627,7 @@ func (r *Runner) runExternalAndPostReview(ctx context.Context) error {
 	if r.resume.skipPostReview {
 		r.log.Print("review checkpoint: post-review completed in an earlier run, skipping")
 	} else {
+		r.openStage(ctx, stagePostReview)
 		if err := r.phases.review.Loop(ctx, commitPrefix); err != nil {
 			return fmt.Errorf("post-external review loop: %w", err)
 		}
@@ -641,6 +652,8 @@ func (r *Runner) runExternalAndPostReview(ctx context.Context) error {
 // runFinalize runs the finalize base sync and records its outcome. Only context cancellation
 // fails the run; a rejected sync is a blocked outcome the caller reports.
 func (r *Runner) runFinalize(ctx context.Context) error {
+	// the base merged by finalize is not this run's work, so it belongs to no stage
+	r.closeStage(ctx)
 	outcome, err := r.phases.finalize.Run(ctx)
 	if err != nil {
 		return fmt.Errorf("finalize phase: %w", err)
@@ -687,6 +700,7 @@ func (r *Runner) runReport(ctx context.Context) error {
 	if !ok {
 		report = factsOnlyReport(reportRecord, facts)
 	}
+	report = r.addReportBlocks(report, reportRecord, facts)
 
 	if r.recorder == nil {
 		r.record.Report = report
@@ -723,6 +737,7 @@ func (r *Runner) runInternalReview(ctx context.Context) error {
 		prefix = leftoverCommitPrefix("earlier phases of this run (a task session interrupted before "+
 			"its commit, or a per-task external review block)", "fix: commit work left by earlier phases")
 	}
+	r.openStage(ctx, stageInternalReview)
 	if err := r.phases.review.First(ctx, prefix); err != nil {
 		return fmt.Errorf("first review: %w", err)
 	}

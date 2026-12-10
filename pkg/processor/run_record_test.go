@@ -38,6 +38,12 @@ func TestRunRecordJSONRoundTrip(t *testing.T) {
 		},
 		PostReview: PostReviewRunRecord{Ran: true, Iterations: 1},
 		Report:     "# Report: example",
+		Stages: []StageChange{
+			{Stage: "tasks", Code: 120, Tests: 80, Docs: 10, Other: 2, Deleted: 15},
+			{Stage: "codex:gpt-6-astra:xhigh", Code: 9, Deleted: 1, Partial: true},
+		},
+		StageCursor:   &StageCursor{Stage: "post-review", Tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904"},
+		StageBaseline: &StageBaseline{Additions: 40, Deletions: 3},
 	}
 
 	data, err := json.Marshal(original)
@@ -45,6 +51,10 @@ func TestRunRecordJSONRoundTrip(t *testing.T) {
 	assert.Contains(t, string(data), `"duration_ms":1830000`)
 	assert.Contains(t, string(data), `"task":3000`)
 	assert.Contains(t, string(data), `"validation":{"duration_ms":1500,"runs":2}`)
+	assert.Contains(t, string(data), `"stages":[{"stage":"tasks","code":120,"tests":80,"docs":10,"other":2,"deleted":15},`)
+	assert.Contains(t, string(data), `"partial":true`)
+	assert.Contains(t, string(data), `"stage_cursor":{"stage":"post-review","tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904"}`)
+	assert.Contains(t, string(data), `"stage_baseline":{"additions":40,"deletions":3}`)
 
 	var decoded RunRecord
 	require.NoError(t, json.Unmarshal(data, &decoded))
@@ -101,6 +111,38 @@ func TestRunRecordZeroValueMarshals(t *testing.T) {
 		"post_review": {"ran": false, "iterations": 0},
 		"report": ""
 	}`, string(data))
+}
+
+func TestRunRecordLoadsWithoutStageFields(t *testing.T) {
+	// a record written before stage measurement existed carries none of the stage keys
+	legacy := `{
+		"version": 1,
+		"plan": "docs/plans/example.md",
+		"branch": "example",
+		"base_ref": "master",
+		"mode": "full",
+		"executor": "claude",
+		"task_model": "claude:opus:high",
+		"review_model": "",
+		"started_at": "2026-09-06T01:41:47Z",
+		"finished_at": "0001-01-01T00:00:00Z",
+		"phase_durations": {"task": 3000},
+		"tasks": {"iterations": 4, "failed_retries": 0},
+		"internal_review": {"first_ran": true, "loop_iterations": 1, "ended_by": "review_done"},
+		"external": [],
+		"post_review": {"ran": false, "iterations": 0},
+		"report": "",
+		"pending_review_fixes": true
+	}`
+
+	var record RunRecord
+	require.NoError(t, json.Unmarshal([]byte(legacy), &record))
+	assert.Equal(t, runRecordVersion, record.Version)
+	assert.Equal(t, 4, record.Tasks.Iterations)
+	assert.True(t, record.PendingReviewFixes)
+	assert.Nil(t, record.Stages)
+	assert.Nil(t, record.StageCursor)
+	assert.Nil(t, record.StageBaseline)
 }
 
 func TestDurationRejectsInvalidJSON(t *testing.T) {

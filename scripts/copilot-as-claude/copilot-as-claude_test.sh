@@ -1500,6 +1500,8 @@ printf '# Plan\n\n### Task 1: Docs\n- [x] real done\n\n```markdown\n10. Run it:\
 printf '# Plan\n\n### Task 1: Docs\n- [x] real done\n\n\t```\n\t- [ ] example item\n     ```\n\n### Task 2: Ship\n- [ ] real todo\n' > "$fence_dir/open-after-tab-opener-fence.md"
 printf '# Plan\n\n### Task 1: Docs\n- [x] real done\n\n```\n- [ ] example item\n```\xc2\xa0\n- [ ] still inside the fence\n' > "$fence_dir/synth-nbsp-padded-closer.md"
 printf '# Plan\n\n### Task 1: Docs\n- [x] real done\n\xc2\xa0```\n- [ ] real todo\n\xc2\xa0```\n' > "$fence_dir/open-after-nbsp-indented-opener.md"
+printf '# Plan\n\n### Task 1: Docs\n- [x] real done\n```make test``` must pass\n- [ ] real todo\n' > "$fence_dir/open-after-inline-backtick-span.md"
+printf '# Plan\n\n### Task 1: Docs\n- [x] real done\n\n~~~ `quoted` info\n- [ ] example item\n~~~\n' > "$fence_dir/synth-tilde-info-with-backtick.md"
 
 for fence_plan in "$fence_dir"/*.md; do
     reset_captures

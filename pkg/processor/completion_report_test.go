@@ -44,6 +44,9 @@ func TestRenderRunFacts_EmptyRecord(t *testing.T) {
 - additions: 0
 - deletions: 0
 
+## Stage changes
+- not recorded
+
 ## Commits
 - none
 

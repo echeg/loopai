@@ -30,6 +30,11 @@ type ExternalReviewer struct {
 	Exec        Executor
 }
 
+// Key identifies the reviewer in run records and stage measurements: provider and model spec.
+func (r ExternalReviewer) Key() string {
+	return r.Tool + ":" + r.ModelSpec
+}
+
 // ReviewerCompletion describes a reviewer that completed its review loop.
 type ReviewerCompletion struct {
 	Index       int
@@ -53,6 +58,7 @@ type ExternalReviewPhase struct {
 	deps            *Deps
 	phaseHolder     *status.PhaseHolder
 	iterationDelay  time.Duration
+	onReviewerStart func(ctx context.Context, reviewer ExternalReviewer, label string)
 	onReviewerDone  func(ctx context.Context, done ReviewerCompletion) error
 	resumeCompleted int
 	resumeFindings  bool
@@ -71,7 +77,10 @@ type ExternalReviewPhaseOpts struct {
 	Deps           *Deps
 	PhaseHolder    *status.PhaseHolder
 	IterationDelay time.Duration
-	OnReviewerDone func(ctx context.Context, done ReviewerCompletion) error
+	// OnReviewerStart runs right before a reviewer's loop starts; it is not called for a reviewer
+	// skipped because an earlier run completed it.
+	OnReviewerStart func(ctx context.Context, reviewer ExternalReviewer, label string)
+	OnReviewerDone  func(ctx context.Context, done ReviewerCompletion) error
 }
 
 // NewExternalReviewPhase creates an external review phase engine.
@@ -80,7 +89,7 @@ func NewExternalReviewPhase(opts ExternalReviewPhaseOpts) *ExternalReviewPhase {
 		cfg: opts.Cfg, log: opts.Log, reviewers: opts.Reviewers,
 		review: opts.Review, policy: opts.Policy, prompts: opts.Prompts, breaks: opts.Breaks,
 		git: opts.Git, deps: opts.Deps, phaseHolder: opts.PhaseHolder, iterationDelay: opts.IterationDelay,
-		onReviewerDone: opts.OnReviewerDone,
+		onReviewerStart: opts.OnReviewerStart, onReviewerDone: opts.OnReviewerDone,
 	}
 }
 
@@ -132,6 +141,9 @@ func (p *ExternalReviewPhase) Run(ctx context.Context) (ExternalReviewOutcome, e
 			return outcome, fmt.Errorf("%s review executor not configured", label)
 		}
 		p.log.PrintSection(status.NewGenericSection("external review (" + label + ")"))
+		if p.onReviewerStart != nil {
+			p.onReviewerStart(ctx, reviewer, label)
+		}
 		started := time.Now()
 		reviewerOutcome, interrupted, endedBy, err := p.runLoop(ctx, reviewer, label)
 		duration := time.Since(started)
@@ -201,7 +213,7 @@ func (p *ExternalReviewPhase) runLoop(ctx context.Context, reviewer ExternalRevi
 			evaluatorResponse: evaluatorResponse,
 		})
 		if p.deps != nil && p.deps.Recorder != nil && err == nil {
-			p.deps.Recorder.ExternalIteration(i, p.reviewerKey(reviewer), label, result.reviewerOutput, result.evaluatorResponse)
+			p.deps.Recorder.ExternalIteration(i, reviewer.Key(), label, result.reviewerOutput, result.evaluatorResponse)
 		}
 		if err != nil {
 			if errors.Is(err, errExternalReviewBreak) {
@@ -328,10 +340,6 @@ func (p *ExternalReviewPhase) runIteration(ctx context.Context, opts externalRev
 
 	result.hadFindings = true
 	return result, nil
-}
-
-func (p *ExternalReviewPhase) reviewerKey(reviewer ExternalReviewer) string {
-	return reviewer.Tool + ":" + reviewer.ModelSpec
 }
 
 var errExternalReviewBreak = errors.New("external review interrupted by manual break")

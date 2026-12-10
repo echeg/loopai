@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -139,6 +141,48 @@ func TestRunnerCollectRunFacts(t *testing.T) {
 		assert.Contains(t, messages, "run facts: diff stats: stats unavailable")
 	})
 
+	t.Run("copies the plan overview", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		content := "# Feature\r\n\r\n## Overview\r\n- add the thing\r\n- keep the rest\r\n\r\n## Context\r\n- x\r\n"
+		require.NoError(t, os.WriteFile("plan.md", []byte(content), 0o600))
+		runner := &Runner{cfg: Config{PlanFile: "plan.md"}, log: newMockLogger()}
+
+		got := runner.collectRunFacts(t.Context())
+
+		assert.Equal(t, "- add the thing\n- keep the rest", got.TaskOverview)
+	})
+
+	t.Run("plan without overview leaves it empty", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		require.NoError(t, os.WriteFile("plan.md", []byte("# Feature\n\n## Context\n- x\n"), 0o600))
+		runner := &Runner{cfg: Config{PlanFile: "plan.md"}, log: newMockLogger()}
+
+		assert.Empty(t, runner.collectRunFacts(t.Context()).TaskOverview)
+	})
+
+	t.Run("missing plan leaves the overview empty without failing", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		logger := newMockLogger()
+		runner := &Runner{cfg: Config{PlanFile: "missing.md"}, log: logger}
+
+		got := runner.collectRunFacts(t.Context())
+
+		assert.Empty(t, got.TaskOverview)
+		assert.NotEmpty(t, logger.PrintCalls())
+	})
+
+	t.Run("unreadable plan leaves the overview empty", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		require.NoError(t, os.Mkdir("plan.md", 0o750))
+		runner := &Runner{cfg: Config{PlanFile: "plan.md"}, log: newMockLogger()}
+
+		assert.Empty(t, runner.collectRunFacts(t.Context()).TaskOverview)
+	})
+
 	t.Run("backlog read failure preserves all paths and readable titles", func(t *testing.T) {
 		root := t.TempDir()
 		t.Chdir(root)
@@ -168,5 +212,95 @@ func TestRunnerCollectRunFacts(t *testing.T) {
 		assert.Equal(t, source.files, got.Files)
 		require.Len(t, logger.PrintCalls(), 1)
 		assert.Contains(t, fmt.Sprintf(logger.PrintCalls()[0].Format, logger.PrintCalls()[0].Args...), "run facts: backlog:")
+	})
+}
+
+func TestBoundTaskOverview(t *testing.T) {
+	t.Run("under the cap is unchanged", func(t *testing.T) {
+		overview := "short\n```go\ncode\n```"
+		assert.Equal(t, overview, boundTaskOverview(overview))
+	})
+
+	t.Run("exactly the cap is unchanged", func(t *testing.T) {
+		overview := strings.Repeat("я", taskOverviewRuneCap)
+		assert.Equal(t, overview, boundTaskOverview(overview))
+	})
+
+	t.Run("over the cap is cut on a rune boundary with the marker", func(t *testing.T) {
+		overview := strings.Repeat("я", taskOverviewRuneCap+10)
+		got := boundTaskOverview(overview)
+		assert.Equal(t, strings.Repeat("я", taskOverviewRuneCap)+truncatedRecordMarker, got)
+		assert.True(t, utf8.ValidString(got))
+	})
+
+	t.Run("cut inside a fence closes it before the marker", func(t *testing.T) {
+		head := "intro\n```go\n"
+		overview := head + strings.Repeat("x", taskOverviewRuneCap) + "\n```\nafter"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasSuffix(got, "\n```"+truncatedRecordMarker), got)
+		assert.Empty(t, plan.UnclosedFence(strings.TrimSuffix(got, truncatedRecordMarker)))
+		assert.Equal(t, taskOverviewRuneCap, utf8.RuneCountInString(strings.TrimSuffix(got, "\n```"+truncatedRecordMarker)))
+	})
+
+	t.Run("cut inside an indented fence closes it at the opener's indentation", func(t *testing.T) {
+		head := "- run:\n    ```sh\n"
+		overview := head + strings.Repeat("z", taskOverviewRuneCap) + "\n    ```\nafter"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasSuffix(got, "z\n    ```"+truncatedRecordMarker), got)
+		assert.Empty(t, plan.UnclosedFence(strings.TrimSuffix(got, truncatedRecordMarker)))
+	})
+
+	t.Run("cut at a line end inside a tilde fence adds no blank line", func(t *testing.T) {
+		body := strings.Repeat("y", taskOverviewRuneCap-len("~~~~\n")-1) + "\n"
+		overview := "~~~~\n" + body + "more\n~~~~"
+		got := boundTaskOverview(overview)
+		assert.Equal(t, "~~~~\n"+body+"~~~~"+truncatedRecordMarker, got)
+	})
+
+	t.Run("cut outside a fence adds no closer", func(t *testing.T) {
+		overview := "```\ncode\n```\n" + strings.Repeat("z", taskOverviewRuneCap)
+		got := boundTaskOverview(overview)
+		assert.NotContains(t, strings.TrimPrefix(got, "```\ncode\n```\n"), "```")
+		assert.True(t, strings.HasSuffix(got, truncatedRecordMarker))
+	})
+
+	t.Run("fence left open by the plan itself is closed", func(t *testing.T) {
+		assert.Equal(t, "text\n```sh\nmake test\n```", boundTaskOverview("text\n```sh\nmake test"))
+	})
+
+	t.Run("comment left open by a heading inside it is closed", func(t *testing.T) {
+		overview := plan.Overview("# Plan\n\n## Overview\nText\n<!--\n## Old section\nold\n-->\n\n## Context\nx\n")
+		require.Equal(t, "Text\n<!--", overview)
+		assert.Equal(t, "Text\n<!--\n"+overviewHTMLCloser, boundTaskOverview(overview))
+	})
+
+	t.Run("cut inside a comment closes it before the marker", func(t *testing.T) {
+		overview := "intro\n<!--\n" + strings.Repeat("c", taskOverviewRuneCap) + "\n-->\nafter"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasSuffix(got, "c\n"+overviewHTMLCloser+truncatedRecordMarker), got)
+	})
+
+	t.Run("cut inside a quoted attribute closes the tag before the marker", func(t *testing.T) {
+		overview := "intro\n\n<div title='" + strings.Repeat("a", taskOverviewRuneCap) + "'>\nbody\n</div>"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasSuffix(got, "a\n"+overviewHTMLCloser+truncatedRecordMarker), got)
+	})
+
+	t.Run("cut inside a table cell escapes the HTML before the marker", func(t *testing.T) {
+		overview := "intro\n\n<table><tr><td>" + strings.Repeat("a", taskOverviewRuneCap) + "</td></tr></table>"
+		got := boundTaskOverview(overview)
+		assert.True(t, strings.HasPrefix(got, "intro\n\n&lt;table>&lt;tr>&lt;td>aaa"), got)
+		assert.True(t, strings.HasSuffix(got, "a"+truncatedRecordMarker), got)
+		assert.NotContains(t, got, overviewHTMLCloser)
+	})
+
+	t.Run("closed tag adds no closer", func(t *testing.T) {
+		overview := "<div title='a>b'>\nbody\n</div>"
+		assert.Equal(t, overview, boundTaskOverview(overview))
+	})
+
+	t.Run("closed comment adds no closer", func(t *testing.T) {
+		overview := "Text <!-- note -->\n<!--\nblock\n-->\nAfter."
+		assert.Equal(t, overview, boundTaskOverview(overview))
 	})
 }

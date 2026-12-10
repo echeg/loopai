@@ -222,6 +222,13 @@ func TestClosingEventBuilders(t *testing.T) {
 		{name: "a risk that is no level", report: "# Report: X\n\n## Risk\nunclear\n"},
 		{name: "a long summary is capped", report: "# Report: X\n\n## Summary\n" + strings.Repeat("s", 5000) + "\n",
 			wantSummary: strings.Repeat("s", 4096)},
+		{name: "the plan task block is dropped from the summary",
+			report:      "# Report: X\n\n## Summary\n**Task (from the plan):**\n\n> Ship it.\n\n**Result:**\n\nShipped.\n\n## Risk\nlow\n",
+			wantSummary: "Shipped.", wantRisk: "low"},
+		{name: "a long plan task block cannot crowd out the result",
+			report: "# Report: X\n\n## Summary\n**Task (from the plan):**\n\n> " + strings.Repeat("p", 4000) +
+				"\n\n**Result:**\n\nShipped.\n",
+			wantSummary: "Shipped."},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

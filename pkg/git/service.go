@@ -70,8 +70,9 @@ type backend interface {
 	autoCommitAll(msg string) (bool, error)
 	createInitialCommit(msg string) error
 	commitsBetween(base, head string) ([]Commit, error)
-	diffNameStatus(base string) ([]FileChange, error)
-	diffStats(baseBranch, headRef string) (DiffStats, error)
+	diffNameStatus(ctx context.Context, base string) ([]FileChange, error)
+	diffStats(ctx context.Context, baseBranch, headRef string) (DiffStats, error)
+	resolveDiffBase(ctx context.Context, baseBranch string) (string, error)
 	diffRangeEmpty(ctx context.Context, baseRef, headRef string) (bool, error)
 	addWorktree(ctx context.Context, path, branch string, createBranch bool, startRef string) error
 	removeWorktree(path string) error
@@ -80,6 +81,8 @@ type backend interface {
 	isAncestor(ctx context.Context, ancestor, descendant string) (bool, error)
 	mergeWouldConflict(ctx context.Context, base, branch string) (bool, error)
 	mergeWorkingTreeWouldConflict(ctx context.Context, base string) (bool, error)
+	workingTreeSnapshot(ctx context.Context) (string, error)
+	treeNumstat(ctx context.Context, from, to string) ([]FileStat, error)
 	restoreFile(path string) error
 	snapshotIndex() (indexSnapshot, error)
 	fetchRemoteBranch(ctx context.Context, remote, branch string) (string, error)
@@ -125,6 +128,14 @@ type Commit struct {
 type FileChange struct {
 	Status string `json:"status"`
 	Path   string `json:"path"`
+}
+
+// FileStat holds the line counts of one changed path. Path is the new path of a rename, and a
+// binary file counts 0/0.
+type FileStat struct {
+	Path      string
+	Additions int
+	Deletions int
 }
 
 // Worktree describes one registered Git worktree and the local branch checked out there.
@@ -314,6 +325,28 @@ func (s *Service) BranchContainsRevisionContext(ctx context.Context, branch, rev
 		return false, fmt.Errorf("check whether branch %q contains %q: %w", branch, revision, err)
 	}
 	return contains, nil
+}
+
+// WorkingTreeSnapshotContext returns the id of a tree holding the working directory as git add -A
+// would stage it: tracked changes and untracked non-ignored files included, loopai runtime paths
+// excluded. It builds the tree in a temporary index, so the real index, working tree, and refs do
+// not change; the blobs it writes are unreferenced and pruned by git gc.
+func (s *Service) WorkingTreeSnapshotContext(ctx context.Context) (string, error) {
+	tree, err := s.repo.workingTreeSnapshot(ctx)
+	if err != nil {
+		return "", fmt.Errorf("working-tree snapshot: %w", err)
+	}
+	return tree, nil
+}
+
+// TreeNumstatContext returns per-file line counts between two trees or commits, with renames
+// detected and reported under their new path. A binary file counts 0/0.
+func (s *Service) TreeNumstatContext(ctx context.Context, from, to string) ([]FileStat, error) {
+	stats, err := s.repo.treeNumstat(ctx, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("tree numstat %s..%s: %w", from, to, err)
+	}
+	return stats, nil
 }
 
 // DiffFingerprint returns a hash of the current working tree state (tracked diffs + untracked file content).
@@ -2659,9 +2692,27 @@ func (s *Service) EnsureHasCommits(promptFn func() bool) error {
 }
 
 // DiffStats returns change statistics between baseBranch and HEAD.
-// returns zero stats if baseBranch doesn't exist or HEAD equals baseBranch.
+// returns zero stats if baseBranch doesn't exist or HEAD equals baseBranch, and an error when a Git
+// lookup fails for any reason other than an absent ref, so a failure never reads as an empty diff.
 func (s *Service) DiffStats(baseBranch string) (DiffStats, error) {
-	return s.repo.diffStats(baseBranch, "HEAD")
+	return s.repo.diffStats(context.Background(), baseBranch, "HEAD")
+}
+
+// DiffStatsContext is DiffStats bounded by ctx: once ctx ends it returns the context error
+// instead of zero stats.
+func (s *Service) DiffStatsContext(ctx context.Context, baseBranch string) (DiffStats, error) {
+	return s.repo.diffStats(ctx, baseBranch, "HEAD")
+}
+
+// ResolveDiffBaseContext returns the hash of the commit DiffStats measures baseBranch from,
+// which a bare name reaches through its origin/<name> remote-tracking branch when no local branch
+// exists, or an empty string when baseBranch names no commit. Passing the hash to both DiffStats
+// and DiffNameStatus makes them describe the same range, which a bare name does not guarantee:
+// DiffNameStatus hands it to Git unchanged, where a tag of that name wins over the remote branch.
+// A failed Git command is an error rather than an empty hash, and once ctx ends so is the context
+// error.
+func (s *Service) ResolveDiffBaseContext(ctx context.Context, baseBranch string) (string, error) {
+	return s.repo.resolveDiffBase(ctx, baseBranch)
 }
 
 // CommitsBetween returns commits reachable from head but not base, newest first.
@@ -2671,7 +2722,12 @@ func (s *Service) CommitsBetween(base, head string) ([]Commit, error) {
 
 // DiffNameStatus returns the status and path of files changed between base and HEAD.
 func (s *Service) DiffNameStatus(base string) ([]FileChange, error) {
-	return s.repo.diffNameStatus(base)
+	return s.repo.diffNameStatus(context.Background(), base)
+}
+
+// DiffNameStatusContext is DiffNameStatus bounded by ctx.
+func (s *Service) DiffNameStatusContext(ctx context.Context, base string) ([]FileChange, error) {
+	return s.repo.diffNameStatus(ctx, base)
 }
 
 // BranchDiffStats returns change statistics between baseBranch and a named branch, without
@@ -2682,7 +2738,7 @@ func (s *Service) BranchDiffStats(baseBranch, branch string) (DiffStats, error) 
 	if branch == "" {
 		return DiffStats{}, errors.New("branch diff stats: empty branch name")
 	}
-	return s.repo.diffStats(baseBranch, "refs/heads/"+branch)
+	return s.repo.diffStats(context.Background(), baseBranch, "refs/heads/"+branch)
 }
 
 // EnsureLocalGitignore ensures progress and worktree artifacts are ignored without overwriting

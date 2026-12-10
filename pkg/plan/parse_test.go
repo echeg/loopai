@@ -570,6 +570,41 @@ Just some text, no checkboxes.
 		assert.Equal(t, "real done", p.Tasks[0].Checkboxes[0].Text)
 		assert.False(t, p.Tasks[0].HasUncompletedCheckbox())
 	})
+
+	t.Run("inline triple-backtick code span opens no fence", func(t *testing.T) {
+		// CommonMark: a backtick fence's info string may not contain a backtick, so ```make test```
+		// is an inline code span. Taken for an opener, it would hide every later task and box.
+		content := "# Plan\n\n" +
+			"### Task 1: Check\n\n" +
+			"```make test``` must pass\n" +
+			"- [ ] real todo\n\n" +
+			"### Task 2: Ship\n" +
+			"- [ ] ship it\n"
+
+		p, err := plan.ParsePlan(content)
+		require.NoError(t, err)
+
+		require.Len(t, p.Tasks, 2)
+		require.Len(t, p.Tasks[0].Checkboxes, 1)
+		assert.Equal(t, "real todo", p.Tasks[0].Checkboxes[0].Text)
+		assert.True(t, p.Tasks[0].HasUncompletedCheckbox())
+	})
+
+	t.Run("tilde fence info string may contain backticks", func(t *testing.T) {
+		content := "# Plan\n\n" +
+			"### Task 1: Example\n\n" +
+			"~~~ `quoted` info\n" +
+			"- [ ] example item inside tilde fence\n" +
+			"~~~\n\n" +
+			"- [x] real done\n"
+
+		p, err := plan.ParsePlan(content)
+		require.NoError(t, err)
+
+		require.Len(t, p.Tasks, 1)
+		require.Len(t, p.Tasks[0].Checkboxes, 1)
+		assert.Equal(t, "real done", p.Tasks[0].Checkboxes[0].Text)
+	})
 }
 
 func TestParsePlan_ValidationCommands(t *testing.T) {

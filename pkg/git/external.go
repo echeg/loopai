@@ -211,27 +211,43 @@ func (e *externalBackend) revParse(ref string) (string, error) {
 }
 
 func (e *externalBackend) revisionExists(ctx context.Context, revision string) (bool, error) {
-	cmd := exec.CommandContext(ctx, e.command, "rev-parse", "--verify", "--quiet", revision+"^{commit}")
+	_, exists, err := e.verifyCommit(ctx, revision)
+	return exists, err
+}
+
+// verifyCommit resolves revision to a commit and returns its hash. A revision naming no commit, which
+// `rev-parse --verify --quiet` reports through exit status 1, is not an error; any other failure,
+// such as a broken repository or a failing vcs_command, is.
+func (e *externalBackend) verifyCommit(ctx context.Context, revision string) (hash string, exists bool, err error) {
+	return e.probe(ctx, "rev-parse", "--verify", "--quiet", revision+"^{commit}")
+}
+
+// probe runs a Git lookup that reports an absent object through exit status 1, as
+// `rev-parse --verify --quiet` and `show-ref --verify --quiet` do. It returns the trimmed stdout and
+// true on success, false on exit status 1, and an error for any other failure, or the context error
+// once ctx ends.
+func (e *externalBackend) probe(ctx context.Context, args ...string) (stdout string, found bool, err error) {
+	cmd := exec.CommandContext(ctx, e.command, args...)
 	cmd.Dir = e.path
 	configureCommandCancellation(cmd)
-	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	err := cmd.Run()
-	if err == nil {
-		return true, nil
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	runErr := cmd.Run()
+	if runErr == nil {
+		return strings.TrimSpace(out.String()), true, nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, fmt.Errorf("git rev-parse: %w", ctxErr)
+		return "", false, fmt.Errorf("git %s: %w", args[0], ctxErr)
 	}
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		return false, nil
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1 {
+		return "", false, nil
 	}
-	details := strings.TrimSpace(output.String())
+	details := strings.TrimSpace(stderr.String() + out.String())
 	if details != "" {
-		return false, fmt.Errorf("git rev-parse: %s", details)
+		return "", false, fmt.Errorf("git %s: %s", args[0], details)
 	}
-	return false, fmt.Errorf("git rev-parse: %w", err)
+	return "", false, fmt.Errorf("git %s: %w", args[0], runErr)
 }
 
 // fileExistsAt reports whether path is a regular file in ref. Git represents symlinks as blobs
@@ -633,29 +649,60 @@ func (e *externalBackend) mergeWouldConflict(ctx context.Context, base, branch s
 // commit. A temporary index lets git add -A model that commit without changing the real
 // index, worktree, or source ref.
 func (e *externalBackend) mergeWorkingTreeWouldConflict(ctx context.Context, base string) (bool, error) {
-	index, err := e.snapshotIndex()
+	tree, err := e.writeWorkingTreeTree(ctx, "ralphex-merge-index-", "merge prediction")
 	if err != nil {
-		return false, fmt.Errorf("snapshot Git index for merge prediction: %w", err)
+		return false, err
 	}
-	indexFile, err := os.CreateTemp(filepath.Dir(index.path), "ralphex-merge-index-*")
+	run := func(args ...string) (string, error) {
+		out, runErr := e.runContext(ctx, args...)
+		if runErr != nil && ctx.Err() != nil {
+			return "", fmt.Errorf("git %s: %w", args[0], ctx.Err())
+		}
+		return out, runErr
+	}
+	headTree, err := run("rev-parse", "HEAD^{tree}")
 	if err != nil {
-		return false, fmt.Errorf("create temporary Git index: %w", err)
+		return false, fmt.Errorf("identify committed source tree: %w", err)
+	}
+	if tree == headTree {
+		return e.mergeWouldConflict(ctx, base, "HEAD")
+	}
+	snapshot, err := run("commit-tree", tree, "-p", "HEAD", "-m", "loopai preflight source snapshot")
+	if err != nil {
+		return false, fmt.Errorf("create source snapshot commit: %w", err)
+	}
+	return e.mergeWouldConflict(ctx, base, snapshot)
+}
+
+// writeWorkingTreeTree writes the tree git add -A would stage, with loopai runtime paths restored
+// to HEAD, through a temporary index seeded from the real one. Seeding keeps the stat cache, so
+// unchanged files are not rehashed, and the real index, worktree, and refs stay untouched. The
+// blobs of changed and untracked files land in the object store as unreferenced objects. prefix
+// names the temporary index file and purpose labels the error messages.
+func (e *externalBackend) writeWorkingTreeTree(ctx context.Context, prefix, purpose string) (string, error) {
+	index, err := e.snapshotIndexContext(ctx)
+	if err != nil {
+		return "", fmt.Errorf("snapshot Git index for %s: %w", purpose, err)
+	}
+	indexFile, err := os.CreateTemp(filepath.Dir(index.path), prefix+"*")
+	if err != nil {
+		return "", fmt.Errorf("create temporary Git index: %w", err)
 	}
 	indexPath := indexFile.Name()
 	if index.existed {
 		if _, err = indexFile.Write(index.data); err != nil {
 			_ = indexFile.Close()
 			_ = os.Remove(indexPath)
-			return false, fmt.Errorf("copy Git index for merge prediction: %w", err)
+			return "", fmt.Errorf("copy Git index for %s: %w", purpose, err)
 		}
 	}
 	if closeErr := indexFile.Close(); closeErr != nil {
 		_ = os.Remove(indexPath)
-		return false, fmt.Errorf("close temporary Git index: %w", closeErr)
+		return "", fmt.Errorf("close temporary Git index: %w", closeErr)
 	}
 	if !index.existed {
 		if removeErr := os.Remove(indexPath); removeErr != nil {
-			return false, fmt.Errorf("prepare temporary Git index: %w", removeErr)
+			return "", fmt.Errorf("prepare temporary Git index: %w", removeErr)
 		}
 	}
 	defer os.Remove(indexPath)           //nolint:errcheck // best-effort cleanup of an isolated temporary file
@@ -671,33 +718,108 @@ func (e *externalBackend) mergeWorkingTreeWouldConflict(ctx context.Context, bas
 	}
 	if !index.existed {
 		if _, err = run("read-tree", "HEAD"); err != nil {
-			return false, fmt.Errorf("initialize temporary Git index: %w", err)
+			return "", fmt.Errorf("initialize temporary Git index: %w", err)
 		}
 	}
 	if _, err = run("add", "-A"); err != nil {
-		return false, fmt.Errorf("stage source snapshot in temporary Git index: %w", err)
+		return "", fmt.Errorf("stage source snapshot in temporary Git index: %w", err)
 	}
 	runtimePaths := loopaiRuntimePaths()
 	resetArgs := append([]string{"reset", "--quiet", "HEAD", "--"}, runtimePaths...)
 	if _, err = run(resetArgs...); err != nil {
-		return false, fmt.Errorf("exclude runtime artifacts from source snapshot: %w", err)
+		return "", fmt.Errorf("exclude runtime artifacts from source snapshot: %w", err)
 	}
 	tree, err := run("write-tree")
 	if err != nil {
-		return false, fmt.Errorf("write source snapshot tree: %w", err)
+		return "", fmt.Errorf("write source snapshot tree: %w", err)
 	}
-	headTree, err := run("rev-parse", "HEAD^{tree}")
+	return tree, nil
+}
+
+// workingTreeSnapshot returns the tree of the working directory: tracked changes and untracked
+// non-ignored files included, loopai runtime paths excluded.
+func (e *externalBackend) workingTreeSnapshot(ctx context.Context) (string, error) {
+	return e.writeWorkingTreeTree(ctx, "loopai-snapshot-index-", "working-tree snapshot")
+}
+
+// treeNumstat returns per-file line counts between two trees. It reads stdout alone, because a
+// rename-detection warning on stderr would otherwise corrupt the NUL-separated records, and
+// disables external diff drivers and textconv so the counts describe the stored content.
+func (e *externalBackend) treeNumstat(ctx context.Context, from, to string) ([]FileStat, error) {
+	if from == "" || to == "" {
+		return nil, errors.New("tree numstat requires two trees")
+	}
+	for _, rev := range []string{from, to} {
+		if strings.HasPrefix(rev, "-") {
+			return nil, fmt.Errorf("invalid tree %q", rev)
+		}
+	}
+	cmd := exec.CommandContext(ctx, e.command, "diff", "--numstat", "-z", "-M",
+		"--no-ext-diff", "--no-textconv", "--no-color", from, to, "--")
+	cmd.Dir = e.path
+	configureCommandCancellation(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("git diff --numstat: %w", ctxErr)
+		}
+		if details := strings.TrimSpace(stderr.String()); details != "" {
+			return nil, fmt.Errorf("git diff --numstat: %s", details)
+		}
+		return nil, fmt.Errorf("git diff --numstat: %w", err)
+	}
+	return parseNumstatZ(stdout.Bytes())
+}
+
+// parseNumstatZ parses git diff --numstat -z output. A plain record is
+// "<added>\t<deleted>\t<path>\0"; a rename or copy leaves the path empty and follows the counts with
+// "<old>\0<new>\0". A binary file reports "-" counts, read as 0.
+func parseNumstatZ(out []byte) ([]FileStat, error) {
+	fields := strings.Split(string(out), "\x00")
+	var stats []FileStat
+	for i := 0; i < len(fields); i++ {
+		record := fields[i]
+		if record == "" {
+			continue
+		}
+		added, rest, ok := strings.Cut(record, "\t")
+		if !ok {
+			return nil, fmt.Errorf("parse numstat record %q", record)
+		}
+		deleted, path, ok := strings.Cut(rest, "\t")
+		if !ok {
+			return nil, fmt.Errorf("parse numstat record %q", record)
+		}
+		if path == "" {
+			if i+2 >= len(fields) {
+				return nil, fmt.Errorf("parse numstat rename record %q: missing paths", record)
+			}
+			path = fields[i+2]
+			i += 2
+		}
+		stat := FileStat{Path: path}
+		var err error
+		if stat.Additions, err = numstatCount(added); err != nil {
+			return nil, err
+		}
+		if stat.Deletions, err = numstatCount(deleted); err != nil {
+			return nil, err
+		}
+		stats = append(stats, stat)
+	}
+	return stats, nil
+}
+
+func numstatCount(value string) (int, error) {
+	if value == "-" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(value)
 	if err != nil {
-		return false, fmt.Errorf("identify committed source tree: %w", err)
+		return 0, fmt.Errorf("parse numstat count %q: %w", value, err)
 	}
-	if tree == headTree {
-		return e.mergeWouldConflict(ctx, base, "HEAD")
-	}
-	snapshot, err := run("commit-tree", tree, "-p", "HEAD", "-m", "loopai preflight source snapshot")
-	if err != nil {
-		return false, fmt.Errorf("create source snapshot commit: %w", err)
-	}
-	return e.mergeWouldConflict(ctx, base, snapshot)
+	return n, nil
 }
 
 // neutralizedMergeArgs prefixes a merge command with a config include that clears the current
@@ -1501,8 +1623,16 @@ type indexSnapshot struct {
 }
 
 func (e *externalBackend) snapshotIndex() (indexSnapshot, error) {
-	path, err := e.run("rev-parse", "--git-path", "index")
+	return e.snapshotIndexContext(context.Background())
+}
+
+// snapshotIndexContext is snapshotIndex with the index lookup bounded by ctx.
+func (e *externalBackend) snapshotIndexContext(ctx context.Context) (indexSnapshot, error) {
+	path, err := e.runContext(ctx, "rev-parse", "--git-path", "index")
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return indexSnapshot{}, fmt.Errorf("locate Git index before auto-commit: %w", ctxErr)
+		}
 		return indexSnapshot{}, fmt.Errorf("locate Git index before auto-commit: %w", err)
 	}
 	if !filepath.IsAbs(path) {
@@ -1631,11 +1761,14 @@ func (e *externalBackend) commitsBetween(base, head string) ([]Commit, error) {
 	return commits, nil
 }
 
-func (e *externalBackend) diffNameStatus(base string) ([]FileChange, error) {
+func (e *externalBackend) diffNameStatus(ctx context.Context, base string) ([]FileChange, error) {
 	// The terminating NUL keeps run's trailing-whitespace trim from touching
 	// filenames, while -z disables Git's quoting of non-ASCII and control bytes.
-	out, err := e.run("diff", "--name-status", "-z", base+"...HEAD")
+	out, err := e.runContext(ctx, "diff", "--name-status", "-z", base+"...HEAD")
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("diff name-status: %w", ctxErr)
+		}
 		return nil, fmt.Errorf("diff name-status: %w", err)
 	}
 	if out == "" {
@@ -1666,30 +1799,38 @@ func (e *externalBackend) diffNameStatus(base string) ([]FileChange, error) {
 
 // diffStats returns change statistics between baseBranch and headRef, which must be a
 // resolvable revision such as HEAD or a branch name.
-// returns zero stats if either side doesn't resolve or both point at the same commit.
-func (e *externalBackend) diffStats(baseBranch, headRef string) (DiffStats, error) {
+// returns zero stats if either side names no commit or both point at the same commit. A Git lookup
+// that fails for another reason is an error, and so is the context error once ctx ends, since either
+// would otherwise read as an unresolved ref.
+func (e *externalBackend) diffStats(ctx context.Context, baseBranch, headRef string) (DiffStats, error) {
 	// check if base branch exists (try local, remote, origin/ prefix)
-	baseRef := e.resolveRef(baseBranch)
+	baseRef, err := e.resolveRef(ctx, baseBranch)
+	if err != nil {
+		return DiffStats{}, fmt.Errorf("diff numstat: resolve %q: %w", baseBranch, err)
+	}
 	if baseRef == "" {
 		return DiffStats{}, nil
 	}
 
 	// check if the head side equals base
-	headHash, err := e.revParse(headRef)
+	headHash, headFound, err := e.verifyCommit(ctx, headRef)
 	if err != nil {
-		return DiffStats{}, nil //nolint:nilerr // unresolvable head means no stats
+		return DiffStats{}, fmt.Errorf("diff numstat: resolve %q: %w", headRef, err)
 	}
-	baseHash, err := e.revParse(baseRef)
+	baseHash, baseFound, err := e.verifyCommit(ctx, baseRef)
 	if err != nil {
-		return DiffStats{}, nil //nolint:nilerr // can't resolve base, return zero
+		return DiffStats{}, fmt.Errorf("diff numstat: resolve %q: %w", baseRef, err)
 	}
-	if baseHash == headHash {
+	if !headFound || !baseFound || baseHash == headHash {
 		return DiffStats{}, nil
 	}
 
 	// get numstat
-	out, err := e.run("diff", "--numstat", baseRef+"..."+headRef)
+	out, err := e.runContext(ctx, "diff", "--numstat", baseRef+"..."+headRef)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return DiffStats{}, fmt.Errorf("diff numstat: %w", ctxErr)
+		}
 		return DiffStats{}, fmt.Errorf("diff numstat: %w", err)
 	}
 
@@ -1746,39 +1887,53 @@ func (e *externalBackend) diffRangeEmpty(ctx context.Context, baseRef, headRef s
 	return false, fmt.Errorf("git diff: %w", err)
 }
 
+// resolveDiffBase returns the commit hash diffStats would measure baseBranch from, or an empty string
+// when baseBranch resolves to no commit. A failed Git command is an error rather than an empty result,
+// since a caller would otherwise read it as a base with no changes to measure; so is the context error
+// once ctx ends.
+func (e *externalBackend) resolveDiffBase(ctx context.Context, baseBranch string) (string, error) {
+	baseRef, err := e.resolveRef(ctx, baseBranch)
+	if err != nil {
+		return "", fmt.Errorf("resolve diff base %q: %w", baseBranch, err)
+	}
+	if baseRef == "" {
+		return "", nil
+	}
+	hash, _, err := e.verifyCommit(ctx, baseRef)
+	if err != nil {
+		return "", fmt.Errorf("resolve diff base %q: %w", baseBranch, err)
+	}
+	return hash, nil
+}
+
 // resolveRef tries to resolve a branch name to a valid git ref.
 // checks local branch, remote tracking (origin/<name>), "origin/" prefixed names,
-// and finally arbitrary refs like commit hashes or tags via rev-parse.
-func (e *externalBackend) resolveRef(branchName string) string {
-	// try local branch
-	localRef := "refs/heads/" + branchName
-	if e.refExists(localRef) {
-		return localRef
+// and finally arbitrary refs like commit hashes or tags via rev-parse. It returns an empty ref when
+// every lookup reports the name absent, and an error as soon as one fails for another reason, or once
+// ctx ends: a later candidate found after a failed lookup may not be the ref an earlier one would have
+// matched, so a failure never falls through to the next candidate.
+func (e *externalBackend) resolveRef(ctx context.Context, branchName string) (string, error) {
+	candidates := []string{"refs/heads/" + branchName, "refs/remotes/origin/" + branchName}
+	if remoteName, ok := strings.CutPrefix(branchName, "origin/"); ok {
+		// try as-is for "origin/" prefixed names
+		candidates = append(candidates, "refs/remotes/origin/"+remoteName)
 	}
-
-	// try remote tracking branch
-	remoteRef := "refs/remotes/origin/" + branchName
-	if e.refExists(remoteRef) {
-		return remoteRef
-	}
-
-	// try as-is for "origin/" prefixed names
-	if strings.HasPrefix(branchName, "origin/") {
-		remoteName := branchName[7:]
-		remoteRef = "refs/remotes/origin/" + remoteName
-		if e.refExists(remoteRef) {
-			return remoteRef
+	for _, ref := range candidates {
+		_, found, err := e.probe(ctx, "show-ref", "--verify", "--quiet", ref)
+		if err != nil {
+			return "", err
+		}
+		if found {
+			return ref, nil
 		}
 	}
 
 	// try as arbitrary ref (commit hash, tag, etc.) via rev-parse
-	cmd := exec.CommandContext(context.Background(), e.command, "rev-parse", "--verify", "--quiet", branchName)
-	cmd.Dir = e.path
-	if cmd.Run() == nil {
-		return branchName
+	_, found, err := e.probe(ctx, "rev-parse", "--verify", "--quiet", branchName)
+	if err != nil || !found {
+		return "", err
 	}
-
-	return ""
+	return branchName, nil
 }
 
 // refExists checks if a git reference exists.

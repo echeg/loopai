@@ -2101,6 +2101,160 @@ func TestService_CommitsBetweenAndDiffNameStatus(t *testing.T) {
 	}, changes)
 }
 
+func TestService_DiffContextVariants(t *testing.T) {
+	setup := func(t *testing.T) (*Service, string) {
+		t.Helper()
+		dir := setupExternalTestRepo(t)
+		svc, err := NewService(dir, noopServiceLogger())
+		require.NoError(t, err)
+		require.NoError(t, svc.CreateBranch("feature-ctx"))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "added.txt"), []byte("one\ntwo\n"), 0o600))
+		runGit(t, dir, "add", "added.txt")
+		runGit(t, dir, "commit", "-m", "add file")
+		return svc, dir
+	}
+
+	t.Run("match the context-free calls", func(t *testing.T) {
+		svc, _ := setup(t)
+		stats, err := svc.DiffStatsContext(t.Context(), "master")
+		require.NoError(t, err)
+		legacy, err := svc.DiffStats("master")
+		require.NoError(t, err)
+		assert.Equal(t, legacy, stats)
+		assert.Equal(t, 2, stats.Additions)
+
+		changes, err := svc.DiffNameStatusContext(t.Context(), "master")
+		require.NoError(t, err)
+		assert.Equal(t, []FileChange{{Status: "A", Path: "added.txt"}}, changes)
+	})
+
+	t.Run("unknown base keeps zero stats", func(t *testing.T) {
+		svc, _ := setup(t)
+		stats, err := svc.DiffStatsContext(t.Context(), "no-such-branch")
+		require.NoError(t, err)
+		assert.Zero(t, stats)
+		hash, err := svc.ResolveDiffBaseContext(t.Context(), "no-such-branch")
+		require.NoError(t, err)
+		assert.Empty(t, hash)
+	})
+
+	t.Run("resolved base gives both lookups the same range", func(t *testing.T) {
+		svc, dir := setup(t)
+		base := strings.TrimSpace(runGit(t, dir, "rev-parse", "master"))
+		// a remote-only main beside a tag of the same name at HEAD: diff stats reach the
+		// remote-tracking branch, while Git hands the bare name to the tag
+		runGit(t, dir, "update-ref", "refs/remotes/origin/main", base)
+		runGit(t, dir, "tag", "main", "HEAD")
+
+		stats, err := svc.DiffStatsContext(t.Context(), "main")
+		require.NoError(t, err)
+		assert.Equal(t, 2, stats.Additions)
+		changes, err := svc.DiffNameStatusContext(t.Context(), "main")
+		require.NoError(t, err)
+		assert.Empty(t, changes, "the bare name reaches the tag, which is HEAD")
+
+		hash, err := svc.ResolveDiffBaseContext(t.Context(), "main")
+		require.NoError(t, err)
+		assert.Equal(t, base, hash, "the base resolves as diff stats resolve it")
+		resolvedStats, err := svc.DiffStatsContext(t.Context(), hash)
+		require.NoError(t, err)
+		assert.Equal(t, stats, resolvedStats)
+		changes, err = svc.DiffNameStatusContext(t.Context(), hash)
+		require.NoError(t, err)
+		assert.Equal(t, []FileChange{{Status: "A", Path: "added.txt"}}, changes)
+	})
+
+	t.Run("a failed lookup is an error, not an unresolvable base or zero stats", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("custom VCS fixture uses a POSIX shell")
+		}
+		_, dir := setup(t)
+		// a remote-only main, which only the remote-tracking lookup finds
+		runGit(t, dir, "update-ref", "refs/remotes/origin/main", strings.TrimSpace(runGit(t, dir, "rev-parse", "master")))
+		const fail = `) echo "fatal: object store corrupt" >&2; exit 128;; esac`
+		for _, tc := range []struct {
+			name, failing, base string
+			resolves            bool
+		}{
+			// the ref is found, then its commit lookup fails
+			{name: "commit lookup", failing: `case "$*" in *"^{commit}"*` + fail, base: "master"},
+			// every ref lookup fails, so no candidate is found either
+			{name: "every lookup", failing: `case "$*" in "show-ref "*|"rev-parse --verify "*` + fail, base: "master"},
+			// the local lookup reports main absent, then the remote-tracking lookup fails
+			{name: "remote-tracking lookup", failing: `case "$*" in "show-ref --verify --quiet refs/remotes/origin/main"` + fail,
+				base: "main"},
+			// the base resolves, then the diff's own HEAD lookup fails
+			{name: "head lookup", failing: `case "$*" in "rev-parse --verify --quiet HEAD^{commit}"` + fail, base: "master",
+				resolves: true},
+		} {
+			command := filepath.Join(t.TempDir(), "failing-git")
+			script := "#!/bin/sh\n" + tc.failing + "\nexec git \"$@\"\n"
+			require.NoError(t, os.WriteFile(command, []byte(script), 0o755)) //nolint:gosec // executable test fixture
+			svc, err := NewService(dir, noopServiceLogger(), command)
+			require.NoError(t, err, tc.name)
+
+			base, err := svc.ResolveDiffBaseContext(t.Context(), tc.base)
+			if tc.resolves {
+				require.NoError(t, err, tc.name)
+				require.NotEmpty(t, base, tc.name)
+			} else {
+				require.ErrorContains(t, err, "object store corrupt", tc.name)
+				assert.Empty(t, base, tc.name)
+				base = tc.base
+			}
+			stats, err := svc.DiffStatsContext(t.Context(), base)
+			require.ErrorContains(t, err, "object store corrupt", tc.name)
+			assert.Zero(t, stats, tc.name)
+		}
+	})
+
+	t.Run("canceled context is an error, not zero stats", func(t *testing.T) {
+		svc, _ := setup(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := svc.DiffStatsContext(ctx, "master")
+		require.ErrorIs(t, err, context.Canceled)
+		_, err = svc.DiffNameStatusContext(ctx, "master")
+		require.ErrorIs(t, err, context.Canceled)
+		_, err = svc.ResolveDiffBaseContext(ctx, "master")
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("a stalled vcs command ends at the deadline", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("custom VCS fixture uses a POSIX shell")
+		}
+		_, dir := setup(t)
+		stall := filepath.Join(t.TempDir(), "stall")
+		command := filepath.Join(t.TempDir(), "stalling-git")
+		script := "#!/bin/sh\nif [ -e '" + stall + "' ]; then sleep 30; fi\nexec git \"$@\"\n"
+		require.NoError(t, os.WriteFile(command, []byte(script), 0o755)) //nolint:gosec // executable test fixture
+		svc, err := NewService(dir, noopServiceLogger(), command)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(stall, nil, 0o600))
+
+		for name, call := range map[string]func(context.Context) error{
+			"diff stats": func(ctx context.Context) error { _, err := svc.DiffStatsContext(ctx, "master"); return err },
+			"name-status": func(ctx context.Context) error {
+				_, err := svc.DiffNameStatusContext(ctx, "master")
+				return err
+			},
+			"snapshot": func(ctx context.Context) error { _, err := svc.WorkingTreeSnapshotContext(ctx); return err },
+			"resolve": func(ctx context.Context) error {
+				_, err := svc.ResolveDiffBaseContext(ctx, "master")
+				return err
+			},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			start := time.Now()
+			err := call(ctx)
+			cancel()
+			require.ErrorIs(t, err, context.DeadlineExceeded, name)
+			assert.Less(t, time.Since(start), 15*time.Second, name)
+		}
+	})
+}
+
 func TestService_ShowFile(t *testing.T) {
 	dir := setupExternalTestRepo(t)
 	reportPath := filepath.Join(dir, "docs", "plans", "completed", "feature.report.md")
@@ -5476,4 +5630,262 @@ func TestService_CommitParents(t *testing.T) {
 		_, err := r.svc.CommitParents(commit)
 		require.Error(t, err, "commit %q", commit)
 	}
+}
+
+func TestService_WorkingTreeSnapshotContext(t *testing.T) {
+	newService := func(t *testing.T, dir string) *Service {
+		t.Helper()
+		svc, err := NewService(dir, noopServiceLogger())
+		require.NoError(t, err)
+		return svc
+	}
+	treeFiles := func(t *testing.T, dir, tree string) []string {
+		t.Helper()
+		out := strings.TrimSpace(runGit(t, dir, "ls-tree", "-r", "--name-only", tree))
+		if out == "" {
+			return nil
+		}
+		return strings.Split(out, "\n")
+	}
+	statsByPath := func(stats []FileStat) map[string]FileStat {
+		m := make(map[string]FileStat, len(stats))
+		for _, st := range stats {
+			m[st.Path] = st
+		}
+		return m
+	}
+
+	t.Run("clean tree equals HEAD tree", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		tree, err := newService(t, dir).WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD^{tree}")), tree)
+	})
+
+	t.Run("captures modified and untracked files, skips ignored and runtime paths", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.txt\n"), 0o600))
+		runGit(t, dir, "add", ".gitignore")
+		runGit(t, dir, "commit", "-m", "ignore")
+		svc := newService(t, dir)
+		before, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Test\nmore\nlines\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "new.go"), []byte("package x\n\nfunc X() {}\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "ignored.txt"), []byte("ignored\n"), 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, ".loopai", "progress"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".loopai", "progress", "progress-x.txt"), []byte("log\n"), 0o600))
+
+		after, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+		files := treeFiles(t, dir, after)
+		assert.Contains(t, files, "new.go")
+		assert.NotContains(t, files, "ignored.txt")
+		assert.NotContains(t, files, ".loopai/progress/progress-x.txt")
+
+		stats, err := svc.TreeNumstatContext(t.Context(), before, after)
+		require.NoError(t, err)
+		byPath := statsByPath(stats)
+		assert.Len(t, byPath, 2)
+		assert.Equal(t, FileStat{Path: "README.md", Additions: 2, Deletions: 0}, byPath["README.md"])
+		assert.Equal(t, FileStat{Path: "new.go", Additions: 3, Deletions: 0}, byPath["new.go"])
+	})
+
+	t.Run("does not change the real index or status", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("changed\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "staged.txt"), []byte("staged\n"), 0o600))
+		runGit(t, dir, "add", "staged.txt")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte("untracked\n"), 0o600))
+		indexPath := filepath.Join(dir, ".git", "index")
+		indexBefore, err := os.ReadFile(indexPath) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		statusBefore := runGit(t, dir, "status", "--porcelain")
+		headBefore := runGit(t, dir, "rev-parse", "HEAD")
+
+		_, err = newService(t, dir).WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+
+		indexAfter, err := os.ReadFile(indexPath) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		assert.Equal(t, indexBefore, indexAfter, "snapshot must not rewrite the real index")
+		assert.Equal(t, statusBefore, runGit(t, dir, "status", "--porcelain"))
+		assert.Equal(t, headBefore, runGit(t, dir, "rev-parse", "HEAD"))
+		leftovers, err := filepath.Glob(filepath.Join(dir, ".git", "loopai-snapshot-index-*"))
+		require.NoError(t, err)
+		assert.Empty(t, leftovers, "temporary index must be removed")
+	})
+
+	t.Run("linked worktree uses its own index", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		wtDir := filepath.Join(t.TempDir(), "linked")
+		runGit(t, dir, "worktree", "add", "-b", "linked", wtDir)
+		require.NoError(t, os.WriteFile(filepath.Join(wtDir, "README.md"), []byte("# Test\nlinked\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(wtDir, "untracked.go"), []byte("package x\n"), 0o600))
+		wtIndex := filepath.Join(dir, ".git", "worktrees", "linked", "index")
+		wtIndexBefore, err := os.ReadFile(wtIndex) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		mainIndexBefore, err := os.ReadFile(filepath.Join(dir, ".git", "index")) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		statusBefore := runGit(t, wtDir, "status", "--porcelain")
+
+		svc := newService(t, wtDir)
+		tree, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+		stats, err := svc.TreeNumstatContext(t.Context(), "HEAD^{tree}", tree)
+		require.NoError(t, err)
+
+		byPath := statsByPath(stats)
+		assert.Equal(t, FileStat{Path: "README.md", Additions: 1}, byPath["README.md"])
+		assert.Equal(t, FileStat{Path: "untracked.go", Additions: 1}, byPath["untracked.go"])
+		wtIndexAfter, err := os.ReadFile(wtIndex) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		assert.Equal(t, wtIndexBefore, wtIndexAfter, "snapshot must not rewrite the linked worktree's index")
+		mainIndexAfter, err := os.ReadFile(filepath.Join(dir, ".git", "index")) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		assert.Equal(t, mainIndexBefore, mainIndexAfter, "snapshot must not touch the primary checkout's index")
+		assert.Equal(t, statusBefore, runGit(t, wtDir, "status", "--porcelain"))
+		leftovers, err := filepath.Glob(filepath.Join(dir, ".git", "worktrees", "linked", "loopai-snapshot-index-*"))
+		require.NoError(t, err)
+		assert.Empty(t, leftovers, "temporary index must be removed")
+	})
+
+	t.Run("rename is counted as a rename", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		var body strings.Builder
+		for i := range 40 {
+			fmt.Fprintf(&body, "line %d\n", i)
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "old.txt"), []byte(body.String()), 0o600))
+		runGit(t, dir, "add", "old.txt")
+		runGit(t, dir, "commit", "-m", "old")
+		svc := newService(t, dir)
+		before, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+
+		require.NoError(t, os.Rename(filepath.Join(dir, "old.txt"), filepath.Join(dir, "renamed.txt")))
+		after, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+
+		stats, err := svc.TreeNumstatContext(t.Context(), before, after)
+		require.NoError(t, err)
+		assert.Equal(t, []FileStat{{Path: "renamed.txt", Additions: 0, Deletions: 0}}, stats)
+	})
+
+	t.Run("binary file counts zero lines", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		svc := newService(t, dir)
+		before, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "blob.bin"), []byte{0, 1, 2, 0, 3, '\n', 0}, 0o600))
+		after, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+
+		stats, err := svc.TreeNumstatContext(t.Context(), before, after)
+		require.NoError(t, err)
+		assert.Equal(t, []FileStat{{Path: "blob.bin", Additions: 0, Deletions: 0}}, stats)
+	})
+
+	t.Run("paths with spaces and tabs survive", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows forbids tabs in filenames")
+		}
+		dir := setupExternalTestRepo(t)
+		svc := newService(t, dir)
+		before, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+
+		name := "a b\tc.txt"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x\n"), 0o600))
+		after, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+
+		stats, err := svc.TreeNumstatContext(t.Context(), before, after)
+		require.NoError(t, err)
+		assert.Equal(t, []FileStat{{Path: name, Additions: 1, Deletions: 0}}, stats)
+	})
+
+	t.Run("honors the configured vcs command", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		marker := filepath.Join(t.TempDir(), "calls")
+		command := filepath.Join(t.TempDir(), "logging-git")
+		script := "#!/bin/sh\necho \"$1\" >> '" + marker + "'\nexec git \"$@\"\n"
+		require.NoError(t, os.WriteFile(command, []byte(script), 0o755)) //nolint:gosec // executable test fixture
+		svc, err := NewService(dir, noopServiceLogger(), command)
+		require.NoError(t, err)
+
+		tree, err := svc.WorkingTreeSnapshotContext(t.Context())
+		require.NoError(t, err)
+		_, err = svc.TreeNumstatContext(t.Context(), "HEAD", tree)
+		require.NoError(t, err)
+
+		calls, err := os.ReadFile(marker) //nolint:gosec // test fixture path
+		require.NoError(t, err)
+		assert.Contains(t, string(calls), "write-tree")
+		assert.Contains(t, string(calls), "diff")
+	})
+
+	t.Run("canceled context returns an error", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		_, err := newService(t, dir).WorkingTreeSnapshotContext(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+func TestService_TreeNumstatContext(t *testing.T) {
+	newService := func(t *testing.T, dir string) *Service {
+		t.Helper()
+		svc, err := NewService(dir, noopServiceLogger())
+		require.NoError(t, err)
+		return svc
+	}
+
+	t.Run("compares commits", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		first := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("replaced\n"), 0o600))
+		runGit(t, dir, "commit", "-am", "replace")
+
+		stats, err := newService(t, dir).TreeNumstatContext(t.Context(), first, "HEAD")
+		require.NoError(t, err)
+		assert.Equal(t, []FileStat{{Path: "README.md", Additions: 1, Deletions: 1}}, stats)
+	})
+
+	t.Run("identical trees report nothing", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		stats, err := newService(t, dir).TreeNumstatContext(t.Context(), "HEAD", "HEAD")
+		require.NoError(t, err)
+		assert.Empty(t, stats)
+	})
+
+	t.Run("unknown tree id returns an error", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		_, err := newService(t, dir).TreeNumstatContext(t.Context(), "0123456789abcdef0123456789abcdef01234567", "HEAD")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "tree numstat")
+	})
+
+	t.Run("empty or option-like tree is rejected", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		svc := newService(t, dir)
+		_, err := svc.TreeNumstatContext(t.Context(), "", "HEAD")
+		require.Error(t, err)
+		_, err = svc.TreeNumstatContext(t.Context(), "HEAD", "--output=x")
+		require.Error(t, err)
+		assert.NoFileExists(t, filepath.Join(dir, "x"))
+	})
+
+	t.Run("canceled context returns an error", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		_, err := newService(t, dir).TreeNumstatContext(ctx, "HEAD", "HEAD")
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }

@@ -4180,6 +4180,11 @@ func createRunner(req executePlanRequest, o opts, log processor.Logger, holder *
 		r.SetGitChecker(req.GitSvc)
 		r.SetFinalizeGit(req.GitSvc)
 		r.SetRunFactsSource(req.GitSvc)
+		r.SetStageGit(req.GitSvc)
+	}
+	if req.MainGitSvc != nil {
+		// a worktree run's Git root is the worktree, while an absolute plans_dir names the invoking checkout
+		r.SetStageSourceRoot(req.MainGitSvc.Root())
 	}
 	return r
 }

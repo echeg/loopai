@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,6 +173,9 @@ func runDetachStub(mode string) int {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	// a hang stub never uses the ack pipe again, so without this the garbage collector could
+	// finalize the *os.File during the wait and close fd 4, which the launcher reads as an exit
+	runtime.KeepAlive(ackPipe)
 	return 0
 }
 

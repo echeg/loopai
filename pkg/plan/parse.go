@@ -206,9 +206,11 @@ type fenceTracker struct {
 // skip reports whether line is inside (or opens/closes) a fenced code block and should be skipped
 // by the caller. when the call returns true, the caller should advance to the next line. a fence
 // is any indentation, then 3+ backticks or 3+ tildes. an opener may carry an info string
-// (e.g. ```go); a closer may not — only trailing whitespace is allowed — and must use the same
-// character as the opener with length at least equal to the opener. a closer indented more than
-// 3 beyond the opener is content, so a deeper fence quoted inside an example cannot close it.
+// (e.g. ```go), which after backticks may not contain a backtick, as in CommonMark: a line such as
+// ```make test``` is an inline code span, not a fence. a closer may not carry one — only trailing
+// whitespace is allowed — and must use the same character as the opener with length at least
+// equal to the opener. a closer indented more than 3 beyond the opener is content, so a deeper
+// fence quoted inside an example cannot close it.
 func (f *fenceTracker) skip(line string) bool {
 	if f.open == "" {
 		marker, indent := f.openerMarker(line)
@@ -226,10 +228,14 @@ func (f *fenceTracker) skip(line string) bool {
 }
 
 // openerMarker returns the fence sequence (backticks or tildes) that opens a fenced code block
-// and its indent width, or an empty marker if line is not an opener. info strings are allowed.
+// and its indent width, or an empty marker if line is not an opener. info strings are allowed,
+// except a backtick in the info string of a backtick fence.
 func (f *fenceTracker) openerMarker(line string) (marker string, indent int) {
 	m := fenceOpenPattern.FindStringSubmatch(line)
 	if len(m) < 3 {
+		return "", 0
+	}
+	if m[2][0] == '`' && strings.Contains(line[len(m[0]):], "`") {
 		return "", 0
 	}
 	return m[2], f.indentWidth(m[1])

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/umputun/ralphex/pkg/git"
+	"github.com/umputun/ralphex/pkg/processor"
 )
 
 type reportSection struct {
@@ -21,27 +22,18 @@ type reportSection struct {
 var factsOnlySummaryPattern = regexp.MustCompile(`^- task iterations: [0-9]+\n- failed retries: [0-9]+\n` +
 	`- external reviewers: [0-9]+\n- post-review iterations: [0-9]+(?:\n|$)`)
 
-var reportFencePattern = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
-
 // splitReportSections ignores the report preamble and keeps nested headings in their section body.
+// Headings are read through processor.ReportHeadingLines, the reader the processor inserts the report
+// blocks with, a CommonMark parser, the way the PR page renders the report, so this parser, the
+// insertion, and the rendered page agree on where every section, and the Summary's result label,
+// starts.
 func splitReportSections(report string) []reportSection {
 	var sections []reportSection
 	var body strings.Builder
-	var fence string
-	for line := range strings.SplitSeq(strings.ReplaceAll(report, "\r\n", "\n"), "\n") {
-		if match := reportFencePattern.FindStringSubmatch(line); match != nil {
-			marker, rest := match[1], match[2]
-			switch {
-			case fence == "":
-				// Backtick fence info strings cannot contain backticks.
-				if marker[0] != '`' || !strings.ContainsRune(rest, '`') {
-					fence = marker
-				}
-			case marker[0] == fence[0] && len(marker) >= len(fence) && strings.Trim(rest, " \t") == "":
-				fence = ""
-			}
-		}
-		if heading, ok := strings.CutPrefix(line, "## "); ok && fence == "" {
+	lines := strings.Split(strings.ReplaceAll(report, "\r\n", "\n"), "\n")
+	headings := processor.ReportHeadingLines(lines)
+	for i, line := range lines {
+		if heading, ok := strings.CutPrefix(line, "## "); ok && headings[i] {
 			if len(sections) > 0 {
 				sections[len(sections)-1].body = strings.TrimSpace(body.String())
 				body.Reset()
@@ -99,7 +91,9 @@ func reportPRBody(report string, stats git.DiffStats) (full, trimmed string, ok 
 		}
 	}
 	summary, ok := sections["Summary"]
-	if !ok || (factsOnlySummaryPattern.MatchString(summary) && sections["Risk"] == "_assessment unavailable_" &&
+	// the task block loopai inserts from the plan comes first, so the counters are matched on the result
+	_, result := processor.SplitReportSummary(summary)
+	if !ok || (factsOnlySummaryPattern.MatchString(result) && sections["Risk"] == "_assessment unavailable_" &&
 		sections["Migrations and operational steps"] == "_assessment unavailable_") {
 		return "", "", false
 	}

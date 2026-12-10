@@ -579,6 +579,33 @@ func TestCloneRunRecordCopiesFinalize(t *testing.T) {
 	assert.Nil(t, cloneRunRecord(RunRecord{}).Finalize)
 }
 
+func TestCloneRunRecordCopiesStageFields(t *testing.T) {
+	record := RunRecord{
+		Stages:        []StageChange{{Stage: "tasks", Code: 10, Deleted: 2}},
+		StageCursor:   &StageCursor{Stage: "tasks", Tree: "tree-1"},
+		StageBaseline: &StageBaseline{Additions: 5, Deletions: 1},
+	}
+	cloned := cloneRunRecord(record)
+	require.Len(t, cloned.Stages, 1)
+	require.NotNil(t, cloned.StageCursor)
+	require.NotNil(t, cloned.StageBaseline)
+
+	cloned.Stages[0].Code = 99
+	cloned.Stages[0].Partial = true
+	cloned.Stages = append(cloned.Stages, StageChange{Stage: "post-review"})
+	cloned.StageCursor.Stage, cloned.StageCursor.Tree = "post-review", "tree-2"
+	cloned.StageBaseline.Additions = 500
+
+	assert.Equal(t, []StageChange{{Stage: "tasks", Code: 10, Deleted: 2}}, record.Stages)
+	assert.Equal(t, StageCursor{Stage: "tasks", Tree: "tree-1"}, *record.StageCursor)
+	assert.Equal(t, StageBaseline{Additions: 5, Deletions: 1}, *record.StageBaseline)
+
+	empty := cloneRunRecord(RunRecord{})
+	assert.Nil(t, empty.Stages)
+	assert.Nil(t, empty.StageCursor)
+	assert.Nil(t, empty.StageBaseline)
+}
+
 func TestRunnerDropsStoredFinalizeOnStart(t *testing.T) {
 	stored := RunRecord{Version: runRecordVersion, Branch: "feature", Tasks: TaskRunRecord{Iterations: 3},
 		Finalize: &FinalizeOutcome{Status: FinalizeBlocked, Reason: "earlier attempt"}}

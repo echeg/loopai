@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gitpkg "github.com/umputun/ralphex/pkg/git"
 	"github.com/umputun/ralphex/pkg/plan"
@@ -36,7 +37,13 @@ type RunFacts struct {
 	Backlog            []BacklogFile       `json:"backlog"`
 	ValidationCommands []string            `json:"validation_commands"`
 	Drift              plan.Drift          `json:"drift"`
+	// TaskOverview is the plan's `## Overview` body, bounded by boundTaskOverview; empty when the
+	// plan has no such section or cannot be read.
+	TaskOverview string `json:"task_overview,omitempty"`
 }
+
+// taskOverviewRuneCap bounds the plan overview copied into the report.
+const taskOverviewRuneCap = 4000
 
 // SetRunFactsSource configures deterministic repository fact collection.
 func (r *Runner) SetRunFactsSource(source RunFactsSource) {
@@ -68,6 +75,7 @@ func (r *Runner) collectRunFacts(ctx context.Context) RunFacts {
 		r.logRunFactsError("plan drift", err)
 	} else {
 		facts.Drift = plan.ExtractDrift(string(content))
+		facts.TaskOverview = boundTaskOverview(plan.Overview(string(content)))
 	}
 
 	backlog, err := collectBacklogFiles(facts.Files, r.backlogDir())
@@ -76,6 +84,33 @@ func (r *Runner) collectRunFacts(ctx context.Context) RunFacts {
 	}
 	facts.Backlog = backlog
 	return facts
+}
+
+// boundTaskOverview caps the overview at taskOverviewRuneCap runes on a rune boundary, appending
+// truncatedRecordMarker when it cuts, and closes a fenced block left open, whether by the cut or by
+// the plan itself, so the quoted overview does not render its own last lines and the truncation
+// marker as code. It then contains raw HTML left open, which the quote cannot contain: the page would
+// otherwise read the result and every later report section as comment text, as attribute text, or
+// inside a table cell the cut left open.
+func boundTaskOverview(overview string) string {
+	truncated := false
+	if utf8.RuneCountInString(overview) > taskOverviewRuneCap {
+		cut, runes := 0, 0
+		for cut < len(overview) && runes < taskOverviewRuneCap {
+			_, size := utf8.DecodeRuneInString(overview[cut:])
+			cut += size
+			runes++
+		}
+		overview, truncated = overview[:cut], true
+	}
+	if closer := plan.UnclosedFence(overview); closer != "" {
+		overview = strings.TrimSuffix(overview, "\n") + "\n" + closer
+	}
+	overview = containOverviewHTML(overview)
+	if truncated {
+		overview += truncatedRecordMarker
+	}
+	return overview
 }
 
 func (r *Runner) collectRepositoryFacts(facts *RunFacts) {
@@ -184,6 +219,13 @@ func renderRunFacts(record RunRecord, facts RunFacts) string {
 
 	fmt.Fprintf(&b, "\n## Diff totals\n- files: %d\n- additions: %d\n- deletions: %d\n",
 		facts.DiffStats.Files, facts.DiffStats.Additions, facts.DiffStats.Deletions)
+
+	b.WriteString("\n## Stage changes\n")
+	if table := renderStageTable(record); table != "" {
+		b.WriteString(table + "\n")
+	} else {
+		b.WriteString("- not recorded\n")
+	}
 
 	b.WriteString("\n## Commits\n")
 	if len(facts.Commits) == 0 {

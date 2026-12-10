@@ -54,7 +54,7 @@ func (r *runRecorder) ExternalIteration(index int, key, label, reviewerOutput, e
 // ExternalDone aggregates every completed loop of a reviewer: review_cadence = task runs the
 // chain once per task and again at the end, and overwriting would keep only the last block.
 func (r *runRecorder) ExternalDone(done phase.ReviewerCompletion) {
-	key := done.Reviewer.Tool + ":" + done.Reviewer.ModelSpec
+	key := done.Reviewer.Key()
 	r.updateExternal(func(reviewers *[]ExternalReviewerRecord) {
 		reviewer := externalRecord(reviewers, key, done.Label)
 		reviewer.Duration += Duration(done.Duration)
@@ -153,6 +153,15 @@ func cloneRunRecord(record RunRecord) RunRecord {
 		finalize.Files = slices.Clone(record.Finalize.Files)
 		cloned.Finalize = &finalize
 	}
+	cloned.Stages = slices.Clone(record.Stages)
+	if record.StageCursor != nil {
+		cursor := *record.StageCursor
+		cloned.StageCursor = &cursor
+	}
+	if record.StageBaseline != nil {
+		baseline := *record.StageBaseline
+		cloned.StageBaseline = &baseline
+	}
 	return cloned
 }
 
@@ -205,7 +214,20 @@ func (r *Runner) startRunRecord() {
 			fresh = stored
 			// the leftover fixes of an earlier invocation's per-task block are still uncommitted
 			r.perTaskLeftovers = stored.PendingReviewFixes
+		case stored.StageCursor != nil && stored.Mode == r.cfg.Mode:
+			// an earlier invocation stopped with a stage open and no checkpoint to resume from: its
+			// edits are already in the tree the next snapshot takes, so only the stored cursor can
+			// still attribute them to the stage that made them. A finished run closed its stage
+			// before finalize and leaves no cursor, so its measurements are never carried.
+			carryStageData(&fresh, stored)
 		}
+	}
+	if !r.cfg.ReportEnabled {
+		// nothing is measured without a report, so a carried cursor would never be closed: a later
+		// report-enabled run on the branch would charge every edit made in between, the base merged
+		// by finalize included, to that cursor's stage. Stages measured earlier would undercount this
+		// invocation's unmeasured work too, so the next measured run starts over from a baseline.
+		carryStageData(&fresh, RunRecord{})
 	}
 	r.record = fresh
 	// every invocation that reaches finalize syncs again, so a stored result describes an
@@ -261,13 +283,17 @@ func (r *Runner) resetRunRecord() {
 			r.log.Print("run record: removal failed: %v", err)
 		}
 	}
+	previous := r.record
 	r.record = r.newRunRecord()
 	r.record.Tasks = r.currentTasks
 	r.record.External = cloneExternalRecords(r.currentExternal)
 	r.record.PendingReviewFixes = r.perTaskLeftovers
+	// stage measurements describe the branch, not the invalidated review outcomes
+	carryStageData(&r.record, previous)
 	r.fillRunRecordFields()
-	if r.record.PendingReviewFixes && r.recorder != nil {
-		// the store was just emptied; a process death before the next event must not lose the flag
+	if (r.record.PendingReviewFixes || r.record.hasStageData()) && r.recorder != nil {
+		// the store was just emptied; a process death before the next event must not lose the
+		// flag or the stage measurements
 		r.recorder.save(cloneRunRecord(r.record))
 	}
 }
@@ -287,10 +313,12 @@ func (r *Runner) adoptLoadedRunRecord() {
 		r.recorder.save(cloneRunRecord(r.record))
 		return
 	}
+	previous := r.record
 	r.record = r.newRunRecord()
 	r.record.Tasks = r.currentTasks
 	r.record.External = cloneExternalRecords(r.currentExternal)
 	r.record.PendingReviewFixes = r.perTaskLeftovers
+	carryStageData(&r.record, previous)
 	r.loadedRecord = false
 	r.priorPhaseDurations = nil
 	r.priorValidation = ValidationRunRecord{}
@@ -303,6 +331,8 @@ func (r *Runner) adoptLoadedRunRecord() {
 // reconcileRunRecord keeps only review outcomes backed by honored checkpoints.
 // A changed chain or reset HEAD can invalidate a suffix while retaining internal
 // review or earlier reviewers; stale assessments must not enter the new report.
+// Stage measurements are left alone: they count lines the working tree changed,
+// which stay changed whether or not a checkpoint is honored.
 func reconcileRunRecord(record *RunRecord, resume reviewResume, keys []string) {
 	var external []ExternalReviewerRecord
 	for _, key := range keys[:min(resume.completedReviewers, len(keys))] {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -96,6 +97,10 @@ body compatibility -> fixed
 Acceptance tests passed.
 `
 
+// insertedStageTable matches the stage table loopai inserts at the top of a report's Change scope
+// section, with the baseline line that may follow it, keeping the heading in group 1.
+var insertedStageTable = regexp.MustCompile(`(?m)^(## Change scope\n)\| stage \|[^\n]*\n(?:\|[^\n]*\n)*\n(?:Before measurement began[^\n]*\n\n)?`)
+
 func TestExecutePlanFinalizeReportAcceptance(t *testing.T) {
 	for _, tc := range []struct {
 		name, promptPath, report string
@@ -113,7 +118,12 @@ func TestExecutePlanFinalizeReportAcceptance(t *testing.T) {
 			assert.Equal(t, 1, strings.Count(strings.Join(run.sessions, " "), "report"))
 			archived, err := os.ReadFile(filepath.Join(run.f.dir, "docs", "plans", "completed", "finalize.report.md"))
 			require.NoError(t, err)
-			assert.Equal(t, strings.TrimSpace(tc.report), strings.TrimSpace(string(archived)))
+			if tc.oldContract {
+				// loopai inserts the per-stage change table at the top of the model's Change scope
+				assert.Contains(t, string(archived), "## Change scope\n| stage | code | tests | docs | other | added | deleted |")
+			}
+			assert.Equal(t, strings.TrimSpace(tc.report),
+				strings.TrimSpace(insertedStageTable.ReplaceAllString(string(archived), "$1")))
 			_, err = run.f.svc.ShowFile("refs/heads/finalize", "docs/plans/completed/finalize.report.md")
 			require.ErrorIs(t, err, git.ErrPathNotFound, "the sidecar is archived in the source checkout, outside the PR branch")
 			body := run.f.prBody(t)

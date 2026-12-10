@@ -480,6 +480,48 @@ func TestExternalReviewPhaseCompletionHookErrorAbortsChain(t *testing.T) {
 	assert.Empty(t, second.RunCalls())
 }
 
+func TestExternalReviewPhaseStartHookFiresOncePerExecutedReviewer(t *testing.T) {
+	var events []string
+	second := &executorMock{RunFunc: func(context.Context, string) executor.Result {
+		events = append(events, "run second")
+		return executor.Result{Output: "clean"}
+	}}
+	third := &executorMock{RunFunc: func(context.Context, string) executor.Result {
+		events = append(events, "run third")
+		return executor.Result{Output: "clean"}
+	}}
+	evaluator := newTaskPhaseMockExecutor([]executor.Result{
+		{Output: "done", Signal: status.ExternalReviewDone}, {Output: "done", Signal: status.ExternalReviewDone},
+	})
+	phase, _ := externalReviewPhaseFromRunner(t, externalReviewPhaseTestOpts{
+		cfg: Config{MaxIterations: 50, AppConfig: testAppConfig(t)}, review: evaluator,
+		reviewers: []ExternalReviewer{
+			{Tool: config.ExternalReviewToolCodex, ModelSpec: "gpt-6-astra:high", DisplayName: "codex first"},
+			{Tool: config.ExternalReviewToolClaude, ModelSpec: "opus", DisplayName: "claude second", Exec: second},
+			{Tool: config.ExternalReviewToolCodex, ModelSpec: "gpt-6-astra:xhigh", DisplayName: "codex third", Exec: third},
+		},
+	})
+	phase.onReviewerStart = func(_ context.Context, reviewer ExternalReviewer, label string) {
+		events = append(events, "start "+reviewer.Key()+" "+label)
+	}
+	phase.SetResume(1, false)
+
+	_, err := phase.Run(t.Context())
+
+	require.NoError(t, err)
+	// the reviewer an earlier run completed is skipped without a start; each executed reviewer
+	// starts exactly once, before its first review session
+	assert.Equal(t, []string{
+		"start claude:opus claude second", "run second",
+		"start codex:gpt-6-astra:xhigh codex third", "run third",
+	}, events)
+}
+
+func TestExternalReviewerKey(t *testing.T) {
+	assert.Equal(t, "codex:gpt-6-astra:high", ExternalReviewer{Tool: "codex", ModelSpec: "gpt-6-astra:high"}.Key())
+	assert.Equal(t, "custom:", ExternalReviewer{Tool: "custom"}.Key())
+}
+
 func TestExternalReviewPhaseSetResume(t *testing.T) {
 	t.Run("skips completed and preserves findings", func(t *testing.T) {
 		second := newTaskPhaseMockExecutor([]executor.Result{{Output: "clean"}})
