@@ -1171,6 +1171,25 @@ grep -Fq 'codex failed' "$fixture/failed.stderr" || fail "failing Codex stderr w
 failed_isolation_dir="$(awk 'previous == "-C" { print; exit } { previous = $0 }' "$fixture/codex-failure.args")"
 [[ ! -e "$failed_isolation_dir" ]] || fail "failed Codex invocation left its isolated working directory"
 
+# An npm install resolves to the native binary in its platform package; anything else passes through unchanged.
+binary_helper="$skill_dir/scripts/codex_binary.py"
+npm_root="$fixture/npm/lib/node_modules/@openai"
+mkdir -p "$npm_root/codex/bin" "$fixture/npm/bin"
+printf '#!/usr/bin/env node\n' >"$npm_root/codex/bin/codex.js"
+ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$fixture/npm/bin/codex"
+for npm_triple in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+	mkdir -p "$npm_root/codex/node_modules/@openai/codex-platform/vendor/$npm_triple/bin"
+	printf '#!/bin/sh\n' >"$npm_root/codex/node_modules/@openai/codex-platform/vendor/$npm_triple/bin/codex"
+	chmod +x "$npm_root/codex/node_modules/@openai/codex-platform/vendor/$npm_triple/bin/codex"
+done
+npm_native="$(python3 "$binary_helper" "$fixture/npm/bin/codex")" || fail "npm launcher did not resolve to a native binary"
+[[ "$npm_native" == */codex-platform/vendor/*/bin/codex && -x "$npm_native" ]] ||
+	fail "npm launcher resolved to an unexpected path: $npm_native"
+[[ "$(python3 "$binary_helper" "$fixture/fake-bin/codex")" == "$fixture/fake-bin/codex" ]] ||
+	fail "a native codex path was rewritten"
+rm -rf "$npm_root/codex/node_modules"
+expect_failure "npm launcher without a platform package was accepted" python3 "$binary_helper" "$fixture/npm/bin/codex"
+
 if command -v codex >/dev/null 2>&1 && codex sandbox --help 2>&1 | grep -Fq -- '--permission-profile'; then
 	mkdir -p "$fixture/empty-codex-home" "$fixture/containment-allowed" "$fixture/containment-denied"
 	printf 'allowed\n' >"$fixture/containment-allowed/sentinel"
@@ -1190,7 +1209,9 @@ if command -v codex >/dev/null 2>&1 && codex sandbox --help 2>&1 | grep -Fq -- '
 	# Regression: codex re-execs itself under seatbelt through the path it was found at; with Homebrew that is
 	# a symlink outside :minimal, and without the directory grants the helper dies with
 	# "sandbox-exec: execvp() ... Operation not permitted" while loading AGENTS.md.
-	codex_bin_path="$(command -v codex)"
+	# An npm install puts a Node launcher on PATH; run-codex.sh resolves the native binary behind it the same way.
+	codex_bin_path="$(python3 "$skill_dir/scripts/codex_binary.py" "$(command -v codex)")" ||
+		fail "cannot resolve the native codex binary"
 	codex_bin_dir="$(cd "$(dirname "$codex_bin_path")" && pwd)"
 	codex_real_dir="$(dirname "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$codex_bin_path")")"
 	codex_filesystem="{ \":minimal\" = \"read\", \":workspace_roots\" = \"read\", \"$codex_bin_dir\" = \"read\""
