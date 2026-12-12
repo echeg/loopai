@@ -84,8 +84,7 @@ const (
 	stderrDetailLimit = 200
 )
 
-// commandRunner runs a single cmux CLI invocation. defined here because the reporter is the only
-// consumer; tests replace it with a fake recording argv instead of spawning the real binary.
+// commandRunner runs a single cmux CLI invocation.
 type commandRunner interface {
 	run(ctx context.Context, args ...string) error
 }
@@ -185,11 +184,11 @@ func stderrDetail(f *os.File) string {
 // Reporter pushes sidebar state to cmux for the current workspace.
 // the zero value is not usable, use New; a nil *Reporter is valid and does nothing.
 type Reporter struct {
-	runner   commandRunner
-	planFile string        // plan file polled for task progress, may be empty
-	models   Models        // effective models shown alongside phase names
-	timeout  time.Duration // per-call timeout
-	interval time.Duration // plan file poll interval
+	runCommand func(context.Context, ...string) error
+	planFile   string        // plan file polled for task progress, may be empty
+	models     Models        // effective models shown alongside phase names
+	timeout    time.Duration // per-call timeout
+	interval   time.Duration // plan file poll interval
 
 	mu          sync.Mutex         // guards the poller handles below, Stop may run on another goroutine
 	cancel      context.CancelFunc // stops the poll goroutine, nil until Start
@@ -232,14 +231,19 @@ func New(planFile string, models Models) *Reporter {
 	if err != nil {
 		return nil
 	}
+	return NewWithRunner(planFile, models, (&execRunner{bin: bin}).run)
+}
+
+// NewWithRunner creates a reporter using run for each cmux command.
+func NewWithRunner(planFile string, models Models, run func(context.Context, ...string) error) *Reporter {
 	return &Reporter{
-		runner:    &execRunner{bin: bin},
-		planFile:  planFile,
-		models:    models,
-		timeout:   execTimeout,
-		interval:  pollInterval,
-		lastDone:  -1,
-		lastTotal: -1,
+		runCommand: run,
+		planFile:   planFile,
+		models:     models,
+		timeout:    execTimeout,
+		interval:   pollInterval,
+		lastDone:   -1,
+		lastTotal:  -1,
 	}
 }
 
@@ -365,12 +369,12 @@ func (r *Reporter) execContext(parent context.Context, args ...string) {
 }
 
 func (r *Reporter) execResult(parent context.Context, args ...string) error {
-	if r == nil || r.runner == nil {
+	if r == nil || r.runCommand == nil {
 		return ErrNotInCmux
 	}
 	ctx, cancel := context.WithTimeout(parent, r.timeout)
 	defer cancel()
-	return r.runner.run(ctx, args...)
+	return r.runCommand(ctx, args...)
 }
 
 // loadingOnContext shows the spinner in the sidebar and moves the workspace lane to "working".

@@ -1890,14 +1890,21 @@ func TestRunPlanChainRetainsCmuxBusyStateAcrossSuccessorSetup(t *testing.T) {
 	for _, planFile := range plans {
 		require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n"), 0o600))
 	}
-	binDir := t.TempDir()
-	commandLog := filepath.Join(binDir, "commands.log")
-	writeExecutable(t, filepath.Join(binDir, "cmux"), `#!/bin/sh
-printf '%s\n' "$*" >> "$CMUX_TEST_LOG"
-`)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("CMUX_WORKSPACE_ID", "ws-chain")
-	t.Setenv("CMUX_TEST_LOG", commandLog)
+	// Record sidebar calls synchronously so the test observes the handoff even on
+	// a host where starting the cmux CLI would exceed its best-effort deadline.
+	var statuses [][]string
+	record := func(ctx context.Context, args ...string) error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("record cmux command: %w", err)
+		}
+		switch args[0] {
+		case "set-status":
+			statuses = append(statuses, args[:3]) // command, key, label
+		case "clear-status":
+			statuses = append(statuses, args)
+		}
+		return nil
+	}
 	gitSvc, err := git.NewService(dir, noopLogger())
 	require.NoError(t, err)
 
@@ -1905,8 +1912,7 @@ printf '%s\n' "$*" >> "$CMUX_TEST_LOG"
 		Mode: processor.ModeFull, GitSvc: gitSvc, Config: &config.Config{},
 		Colors: testColors(), OrcaStop: &cleanupHolder{}, CmuxStop: &cleanupHolder{},
 	}, nil, nil, io.Discard, func(ctx context.Context, gotOpts opts, gotReq executePlanRequest, _ *plan.Selector) error {
-		rep := cmux.New(gotOpts.PlanFile, cmux.Models{})
-		require.NotNil(t, rep)
+		rep := cmux.NewWithRunner(gotOpts.PlanFile, cmux.Models{}, record)
 		rep.Start(ctx)
 		gotReq.CmuxHandoff()
 		rep.Quiesce()
@@ -1917,12 +1923,11 @@ printf '%s\n' "$*" >> "$CMUX_TEST_LOG"
 		return nil
 	})
 	require.NoError(t, err)
-	data, err := os.ReadFile(commandLog) //nolint:gosec // test-owned command log
-	require.NoError(t, err)
-	commands := string(data)
-	assert.Equal(t, 2, strings.Count(commands, "set-status loopai starting"))
-	assert.Contains(t, commands, "set-status loopai done in 1s")
-	assert.NotContains(t, commands, "clear-status loopai")
+	assert.Equal(t, [][]string{
+		{"set-status", "loopai", "starting"},
+		{"set-status", "loopai", "starting"},
+		{"set-status", "loopai", "done in 1s"},
+	}, statuses)
 }
 
 func TestExecutePlanRetainsCmuxBusyStateUntilCoordinatorRelease(t *testing.T) {
