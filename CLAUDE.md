@@ -134,7 +134,7 @@ the environment check finds no sandbox the way `detectSandbox` does (a non-empty
 the OS is not Windows, `parentThreadId` equals `currentThreadId`, and the id matches
 `^[A-Za-z0-9_.:%-]{1,1024}$`. It mints the token inline through
 `${T3CODE_CLI_PATH:-<T3 home>/bin/t3} auth session issue` with the four `orchestration:` and
-`terminal:` read/operate scopes and `--ttl 3d`, never through a `t3` on `PATH` or `npx`, so the token
+`terminal:` read/operate scopes and `--ttl 30d`, never through a `t3` on `PATH` or `npx`, so the token
 never reaches the transcript, and runs `loopai --detach --t3-thread` as one foreground Bash call with a
 timeout of at least 180 s, above the launcher's 120 s ack wait. Mode 2 reads
 `<T3 home>/userdata/settings.json` read-only for an enabled local `acpRegistry` instance whose

@@ -139,7 +139,7 @@ When `MODE` is set, do not ask: `thread` is Mode 2, and `terminal` is Mode 1 whe
 
 ## Step 4: Mode 1 - Terminal in This Thread
 
-The run holds a T3 token in memory for its whole life, so it can re-attach its terminal after a T3 restart. The token is minted inline, so it never reaches this transcript, with the four least-privilege scopes and a 3-day lifetime. It comes from the T3 CLI that ships with T3 Code (`T3CODE_CLI_PATH`, else `<T3 home>/bin/t3`), never from a `t3` on `PATH`, which may be a stale release writing into a frozen database, and never from `npx`. A `LOOPAI_T3_TOKEN` already set in this shell is used as is.
+The run holds a T3 token in memory for its whole life, so it can re-attach its terminal after a T3 restart. The token is minted inline, so it never reaches this transcript, with the four least-privilege scopes and a 30-day lifetime. It comes from the T3 CLI that ships with T3 Code (`T3CODE_CLI_PATH`, else `<T3 home>/bin/t3`), never from a `t3` on `PATH`, which may be a stale release writing into a frozen database, and never from `npx`. A `LOOPAI_T3_TOKEN` already set in this shell is used as is.
 
 On macOS, launchd starts the detached launcher in the user’s GUI login domain, so T3 can close the conversation’s provider process while the run continues. Replace `<SKILL_DIR>` with the absolute directory of this loaded skill (available as `${CLAUDE_SKILL_DIR}`).
 
@@ -158,7 +158,7 @@ T3_CLI="${T3CODE_CLI_PATH:-${T3CODE_HOME:-$HOME/.t3}/bin/t3}"
 if [ ! -x "$T3_CLI" ]; then
   echo "T3_CLI_MISSING: $T3_CLI"
 else
-  LOOPAI_T3_TOKEN=${LOOPAI_T3_TOKEN:-$("$T3_CLI" auth session issue --scope orchestration:read --scope orchestration:operate --scope terminal:read --scope terminal:operate --ttl 3d --label loopai --token-only)} \
+  LOOPAI_T3_TOKEN=${LOOPAI_T3_TOKEN:-$("$T3_CLI" auth session issue --scope orchestration:read --scope orchestration:operate --scope terminal:read --scope terminal:operate --ttl 30d --label loopai --token-only)} \
     launch_loopai --detach --t3-thread "$THREAD_ID" <FLAGS> '<PLAN>'
 fi
 ```

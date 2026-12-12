@@ -151,14 +151,14 @@ the T3 Code tools confirm the conversation is a T3 Code thread. It runs, as one 
 
 ```bash
 T3_CLI="${T3CODE_CLI_PATH:-${T3CODE_HOME:-$HOME/.t3}/bin/t3}"
-LOOPAI_T3_TOKEN=${LOOPAI_T3_TOKEN:-$("$T3_CLI" auth session issue --scope orchestration:read --scope orchestration:operate --scope terminal:read --scope terminal:operate --ttl 3d --label loopai --token-only)} \
+LOOPAI_T3_TOKEN=${LOOPAI_T3_TOKEN:-$("$T3_CLI" auth session issue --scope orchestration:read --scope orchestration:operate --scope terminal:read --scope terminal:operate --ttl 30d --label loopai --token-only)} \
   loopai --detach --t3-thread '<thread-id>' [flags] docs/plans/<plan>.md
 ```
 
 The token comes from the CLI that ships with T3 Code (`T3CODE_CLI_PATH`, else `<T3 home>/bin/t3`),
 never from a `t3` on `PATH`, which may be an old release writing into a frozen database. The four
 scopes replace T3 Code's broader default set, which includes settings and provider management. The
-token is valid for 3 days and is not revoked at the end. It reaches the run over a pipe between the
+token is valid for 30 days and is not revoked at the end. It reaches the run over a pipe between the
 launcher and the run, is held in memory only, and never lands in a file, a log, the run's environment,
 or the agent's transcript. T3 thread ids are opaque, not always UUIDs (subagent threads carry `:` and
 `%`), so `--t3-thread` accepts 1 to 1024 letters, digits, and `_.:%-` characters.
@@ -418,7 +418,7 @@ development ports, so keep `previewUrl` explicit.
   `LOOPAI_WEB_HOST` the run was first started with.
 - The Mode 1 terminal keeps at most 5,000 lines or 8 MiB of history, so after a restart the early
   output of a long run is only in its console log.
-- A Mode 1 token expires after 3 days; a longer run stops updating the thread at that point. Resume
+- A token issued by the Mode 1 launcher expires after 30 days; a longer run stops updating the thread at that point. Resume
   with a fresh token by running the plan in this mode again after the run ends.
 - Not yet verified against a live T3 Code: that the provider's MCP endpoint returns the thread id;
   that steering arrives as a cancel followed by a new prompt (the basis of the 5-second Stop window);

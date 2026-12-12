@@ -29,7 +29,7 @@ work.mkdir(parents=True)
 
 tool_prefix = {"claude": "mcp__t3-code__", "codex": "mcp__t3_code__"}
 mint = ("auth session issue --scope orchestration:read --scope orchestration:operate "
-        "--scope terminal:read --scope terminal:operate --ttl 3d --label loopai --token-only")
+        "--scope terminal:read --scope terminal:operate --ttl 30d --label loopai --token-only")
 removed = ("--t3-launch", "--t3-progress-thread", "--no-t3", "resolve-thread", "current-thread",
            "observe.py", "npx --yes", "t3@latest", "--ttl 7d")
 report_phrases = (
@@ -346,7 +346,7 @@ edit_fixture codex "The thread shows Working until the run ends." "The thread sh
 expect_failure "codex: report differs between Claude and Codex"
 
 make_fixture
-edit_fixture claude " --ttl 3d --label loopai" " --label loopai"
+edit_fixture claude " --ttl 30d --label loopai" " --ttl 3d --label loopai"
 expect_failure "claude: Mode 1 launch missing"
 
 make_fixture
