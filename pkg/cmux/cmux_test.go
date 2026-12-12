@@ -96,7 +96,9 @@ func (f *fakeRunner) waitForCalls(t *testing.T, n int) [][]string {
 // testReporter builds a reporter wired to a fake runner, bypassing environment detection.
 func testReporter(t *testing.T, runner commandRunner) *Reporter {
 	t.Helper()
-	return &Reporter{runner: runner, timeout: time.Second, interval: time.Hour, lastDone: -1, lastTotal: -1}
+	r := NewWithRunner("", Models{}, runner.run)
+	r.timeout, r.interval = time.Second, time.Hour
+	return r
 }
 
 type fakeLogger struct {
@@ -274,7 +276,7 @@ func TestNew(t *testing.T) {
 			assert.Equal(t, pollInterval, r.interval)
 			assert.Equal(t, -1, r.lastDone, "the first tick must always report")
 			assert.Equal(t, -1, r.lastTotal)
-			assert.NotNil(t, r.runner)
+			assert.NotNil(t, r.runCommand)
 		})
 	}
 }
@@ -332,7 +334,7 @@ func TestReporterExec(t *testing.T) {
 
 func TestReporterExecTimeout(t *testing.T) {
 	runner := &fakeRunner{block: 5 * time.Second}
-	r := &Reporter{runner: runner, timeout: 20 * time.Millisecond}
+	r := &Reporter{runCommand: runner.run, timeout: 20 * time.Millisecond}
 
 	done := make(chan struct{})
 	go func() {

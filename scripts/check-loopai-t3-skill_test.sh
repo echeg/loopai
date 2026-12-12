@@ -235,6 +235,62 @@ PY
 
 check_skills "$repo_root"
 
+# Both installations are self-contained. Exercise the same launcher that the
+# skill invokes against the real GUI service manager when running on macOS.
+launcher=scripts/launchd.py
+claude_skill="$repo_root/assets/claude/skills/loopai-t3"
+codex_skill="$repo_root/assets/codex/skills/loopai-t3"
+cmp "$claude_skill/$launcher" "$codex_skill/$launcher"
+if [[ $(uname -s) == Darwin ]] && /bin/launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+    (
+        cd "$tmp"
+        mkdir "test bin"
+        export PATH="$PWD/test bin:$PATH" T3CODE_CLAUDE_CLI=test-session
+        export T3CODE_CLI_PATH="$PWD/test bin/t3" LOOPAI_T3_URL=http://fixture.invalid
+        unset LOOPAI_T3_TOKEN
+        cat > "$T3CODE_CLI_PATH" <<'STUB'
+#!/bin/sh
+echo fixture-token
+STUB
+        cat > "test bin/loopai" <<'STUB'
+#!/bin/sh
+set -eu
+[ -z "${T3CODE_CLAUDE_CLI:-}" ]
+[ "$LOOPAI_T3_TOKEN" = fixture-token ]
+[ "$LOOPAI_T3_URL" = http://fixture.invalid ]
+[ "$#" = 6 ] && [ "$1" = --detach ] && [ "$2" = --t3-thread ] &&
+    [ "$3" = thread:123 ] && [ "$4" = --finalize ] && [ "$5" = none ] &&
+    [ "$6" = 'docs/plans/a b.md' ] || exit 2
+if [ -e refuse ]; then echo "already running" >&2; exit 23; fi
+# The Python service that started this launcher is a direct child of launchd.
+[ "$(ps -o ppid= -p "$PPID" | tr -d ' ')" = 1 ]
+( sleep 1 && echo alive > survived ) </dev/null >/dev/null 2>&1 &
+echo "run: fixture"
+STUB
+        chmod +x "$T3CODE_CLI_PATH" "test bin/loopai"
+        python3 - "$claude_skill" <<'PYTEST'
+from pathlib import Path
+import re
+import sys
+skill = Path(sys.argv[1])
+text = (skill / "SKILL.md").read_text()
+block, = [b for b in re.findall(r"```bash\n(.*?)```", text, re.S) if "THREAD_ID='<THREAD_ID>'" in b]
+Path("launch.sh").write_text(block.replace("<SKILL_DIR>", str(skill)).replace("<THREAD_ID>", "thread:123")
+                             .replace("<FLAGS>", "--finalize none").replace("<PLAN>", "docs/plans/a b.md"))
+PYTEST
+        [[ $(bash launch.sh) == "run: fixture" ]]
+        for ((i=0; i<50; i++)); do [[ -s survived ]] && break; sleep .1; done
+        [[ -s survived ]]
+        touch refuse
+        code=0
+        bash launch.sh >out 2>err || code=$?
+        [[ $code == 23 && ! -s out && $(cat err) == "already running" ]]
+        code=0
+        CODEX_SANDBOX=seatbelt bash launch.sh >out 2>err || code=$?
+        [[ $code != 0 && $(cat err) == *"inside an agent sandbox"* ]]
+    )
+fi
+
 # the checker must reject broken copies of the skills.
 fixture="$tmp/fixture"
 make_fixture() {

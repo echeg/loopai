@@ -141,20 +141,30 @@ When `MODE` is set, do not ask: `thread` is Mode 2, and `terminal` is Mode 1 whe
 
 The run holds a T3 token in memory for its whole life, so it can re-attach its terminal after a T3 restart. The token is minted inline, so it never reaches this transcript, with the four least-privilege scopes and a 3-day lifetime. It comes from the T3 CLI that ships with T3 Code (`T3CODE_CLI_PATH`, else `<T3 home>/bin/t3`), never from a `t3` on `PATH`, which may be a stale release writing into a frozen database, and never from `npx`. A `LOOPAI_T3_TOKEN` already set in this shell is used as is.
 
+On macOS, launchd starts the detached launcher in the user’s GUI login domain, so T3 can close the conversation’s provider process while the run continues. Replace `<SKILL_DIR>` with the absolute directory of this loaded skill (available as `${CLAUDE_SKILL_DIR}`).
+
 Before running, replace `<THREAD_ID>` with the validated `parentThreadId`, `<FLAGS>` with the Step 0b flag tokens written out literally (nothing when `FLAGS` is empty), and `<PLAN>` with `PLAN`. Refuse a plan path containing a single quote. Run the block as one **foreground** Bash call — never `run_in_background` — with a timeout of at least 180000 ms: the launcher waits up to 120 s for the run to confirm its start, and the default Bash timeout would cut it off at that same moment.
 
 ```bash
 THREAD_ID='<THREAD_ID>'
+launch_loopai() {
+  if [ "$(uname -s)" = Darwin ]; then
+    python3 -I '<SKILL_DIR>/scripts/launchd.py' "$@"
+  else
+    command loopai "$@"
+  fi
+}
 T3_CLI="${T3CODE_CLI_PATH:-${T3CODE_HOME:-$HOME/.t3}/bin/t3}"
 if [ ! -x "$T3_CLI" ]; then
   echo "T3_CLI_MISSING: $T3_CLI"
 else
   LOOPAI_T3_TOKEN=${LOOPAI_T3_TOKEN:-$("$T3_CLI" auth session issue --scope orchestration:read --scope orchestration:operate --scope terminal:read --scope terminal:operate --ttl 3d --label loopai --token-only)} \
-    loopai --detach --t3-thread "$THREAD_ID" <FLAGS> '<PLAN>'
+    launch_loopai --detach --t3-thread "$THREAD_ID" <FLAGS> '<PLAN>'
 fi
 ```
 
 - Never echo, log, or print the token.
+- On a macOS handoff error, check `loopai --runs` before retrying. Report a live run or the launchd error. An unavailable GUI login domain can use Mode 2.
 - `T3_CLI_MISSING` -> stop: T3 Code's own CLI is not installed at that path; set `T3CODE_CLI_PATH` to it or offer Mode 2 instead.
 - Success prints `run: <run-id>` and `follow: loopai --attach <run-id>`; the launcher then exits while the run continues on its own. Keep the run id for the report.
 - Launching a plan whose latest run failed, crashed, or was stopped resumes that run (same id, next attempt) with this fresh token. A live run is refused with `run <id> of <plan> is already <status>; follow it with loopai --attach <id>`: relay it and report that run instead of retrying.
