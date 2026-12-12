@@ -228,7 +228,7 @@ func (e *CodexExecutor) Run(ctx context.Context, prompt string) Result {
 	if e.ReasoningEffort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+e.ReasoningEffort)
 	}
-	args = append(args, "-c", fmt.Sprintf("stream_idle_timeout_ms=%d", timeoutMs))
+	args = append(args, streamIdleTimeoutOverride(e.ExtraArgs, timeoutMs)...)
 
 	if e.ProjectDoc != "" {
 		args = append(args, "-c", fmt.Sprintf("project_doc=%q", e.ProjectDoc))
@@ -816,18 +816,106 @@ func (e *CodexExecutor) startRolloutTail(parent context.Context, sessionIDCh <-c
 	return tailCancel, done
 }
 
+// codexHomeDir resolves $CODEX_HOME, falling back to ~/.codex; "" when neither resolves.
+func codexHomeDir() string {
+	if root := os.Getenv("CODEX_HOME"); root != "" {
+		return root
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".codex")
+}
+
 // rolloutFilePattern is the glob matching a session's rollout file, or "" when no codex home
 // can be resolved.
 func rolloutFilePattern(sessionID string) string {
-	root := os.Getenv("CODEX_HOME")
+	root := codexHomeDir()
 	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		root = filepath.Join(home, ".codex")
+		return ""
 	}
 	return filepath.Join(root, "sessions", "*", "*", "*", "rollout-*-"+sessionID+".jsonl")
+}
+
+var (
+	// codexProviderIDPattern limits provider ids to those usable in a dotted -c key unquoted.
+	codexProviderIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	// codexTopLevelProviderLine matches `model_provider = "id"` in config.toml.
+	codexTopLevelProviderLine = regexp.MustCompile(`^\s*model_provider\s*=\s*["']([^"']*)["']\s*(?:#.*)?$`)
+)
+
+// streamIdleTimeoutOverride returns the -c override carrying codex's stream idle timeout.
+// codex-cli 0.177 rejects the old top-level stream_idle_timeout_ms key: the timeout is a
+// field of a model provider, and built-in providers (openai, ollama, ...) cannot be
+// overridden at all. so the override is emitted only for a custom provider that
+// config.toml defines as a [model_providers.<id>] table; otherwise codex keeps its own
+// default. the active provider is the last -c model_provider=... in the user's extras,
+// else the top-level model_provider in config.toml. a provider chosen through a codex
+// profile is not resolved and gets no override.
+func streamIdleTimeoutOverride(extraArgs string, timeoutMs int) []string {
+	home := codexHomeDir()
+	if home == "" {
+		return nil
+	}
+	cfg, err := os.ReadFile(filepath.Join(home, "config.toml")) //nolint:gosec // user's own codex config
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(string(cfg), "\n")
+	provider := providerFromExtraArgs(splitArgs(extraArgs))
+	if provider == "" {
+		provider = topLevelModelProvider(lines)
+	}
+	if !codexProviderIDPattern.MatchString(provider) || !definesModelProvider(lines, provider) {
+		return nil
+	}
+	return []string{"-c", fmt.Sprintf("model_providers.%s.stream_idle_timeout_ms=%d", provider, timeoutMs)}
+}
+
+// providerFromExtraArgs returns the value of the last -c/--config model_provider=... in args.
+func providerFromExtraArgs(args []string) string {
+	provider := ""
+	for i, arg := range args {
+		var value string
+		switch {
+		case (arg == "-c" || arg == "--config") && i+1 < len(args):
+			value = args[i+1]
+		case strings.HasPrefix(arg, "--config="):
+			value = strings.TrimPrefix(arg, "--config=")
+		default:
+			continue
+		}
+		key, v, ok := strings.Cut(value, "=")
+		if ok && strings.TrimSpace(key) == "model_provider" {
+			provider = strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return provider
+}
+
+// topLevelModelProvider reads model_provider from the lines before config.toml's first table.
+func topLevelModelProvider(lines []string) string {
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "[") {
+			return ""
+		}
+		if m := codexTopLevelProviderLine.FindStringSubmatch(line); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// definesModelProvider reports whether config.toml has a [model_providers.<id>] table.
+func definesModelProvider(lines []string, id string) bool {
+	for _, line := range lines {
+		header := strings.ReplaceAll(strings.TrimSpace(line), " ", "")
+		if header == "[model_providers."+id+"]" || header == `[model_providers."`+id+`"]` {
+			return true
+		}
+	}
+	return false
 }
 
 // findRolloutFile resolves the path to codex's session-rollout JSONL file
