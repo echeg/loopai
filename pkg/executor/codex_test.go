@@ -334,7 +334,7 @@ func TestCodexExecutor_Run_DefaultSettings(t *testing.T) {
 	argsStr := strings.Join(capturedArgs, " ")
 	assert.NotContains(t, argsStr, "-c model=", "model must not be passed when not explicitly configured")
 	assert.NotContains(t, argsStr, "model_reasoning_effort=", "reasoning effort must not be passed when not explicitly configured")
-	assert.Contains(t, argsStr, "stream_idle_timeout_ms=3600000")
+	assert.NotContains(t, argsStr, "stream_idle_timeout_ms", "no custom provider in config.toml, so no timeout override")
 	assert.Contains(t, argsStr, "--sandbox read-only")
 	assert.NotContains(t, argsStr, "--dangerously-bypass-approvals-and-sandbox",
 		"sandbox bypass must not be emitted for read-only mode")
@@ -464,7 +464,7 @@ func TestCodexExecutor_Run_WindowsReviewerSandbox(t *testing.T) {
 				want = append(want, "--dangerously-bypass-approvals-and-sandbox")
 			}
 			want = append(want, "--sandbox", sandbox, "-c", `model="test-model"`,
-				"-c", "model_reasoning_effort=high", "-c", "stream_idle_timeout_ms=3600000", "-c", `project_doc="DOC.md"`)
+				"-c", "model_reasoning_effort=high", "-c", `project_doc="DOC.md"`)
 			if tt.wantOverride {
 				want = append(want, "-c", `windows.sandbox="unelevated"`)
 			}
@@ -505,7 +505,7 @@ func TestCodexExecutor_Run_CustomSettings(t *testing.T) {
 
 	argsStr := strings.Join(capturedArgs, " ")
 	assert.Contains(t, argsStr, "model_reasoning_effort=medium")
-	assert.Contains(t, argsStr, "stream_idle_timeout_ms=1000")
+	assert.NotContains(t, argsStr, "stream_idle_timeout_ms", "no custom provider in config.toml, so no timeout override")
 	assert.Contains(t, argsStr, "--sandbox off")
 	assert.Contains(t, argsStr, `project_doc="/path/to/doc.md"`)
 	assert.NotContains(t, argsStr, "--dangerously-bypass-approvals-and-sandbox",

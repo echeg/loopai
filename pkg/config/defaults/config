@@ -130,7 +130,10 @@ codex_command = codex
 # default: empty (codex invocations are unchanged)
 # codex_args =
 
-# codex_timeout_ms: timeout for codex execution in milliseconds
+# codex_timeout_ms: codex stream idle timeout in milliseconds. passed as
+# model_providers.<id>.stream_idle_timeout_ms only when the active codex provider is a
+# custom [model_providers.<id>] table in ~/.codex/config.toml; built-in providers keep
+# codex's own default
 # default: 3600000 (1 hour)
 codex_timeout_ms = 3600000
 
