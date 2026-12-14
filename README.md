@@ -416,6 +416,12 @@ Describe the intended outcome.
 - [ ] Run validation
 ```
 
+The default task prompt asks for targeted tests and relevant lint or type checks during implementation.
+List any required per-task commands in the task itself. When the affected set is unclear or a filter
+matches nothing, expand coverage. Put full checks in the section above. The agent runs them at acceptance
+(or the last task if there is no acceptance task), then finalize repeats them after syncing the base
+before opening a PR. These are instructions to the executor. Custom prompts can override them.
+
 Validation timing recognizes the exact, case-sensitive H2 heading `## Validation Commands`.
 Commands must be plain, non-checkbox Markdown list items before the next heading. Checkbox items,
 prose, and fenced examples are ignored. Optional surrounding backticks are stripped and whitespace

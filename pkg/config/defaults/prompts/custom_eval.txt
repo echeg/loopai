@@ -51,7 +51,7 @@ Do NOT reject issues just because they existed before this branch - fix them any
 ## After Evaluation
 
 **If there were actionable issues to fix:**
-- Fix them, run tests/linter to verify - ALL tests must pass, ALL linter issues resolved
+- Fix them and run targeted tests and lint for the fixes and affected callers. Run the full suite if impact is unclear or required by the project. Resolve all failures.
 - Do NOT commit yet - more review iterations may follow
 - Do NOT output <<<RALPHEX:EXTERNAL_REVIEW_DONE>>>
 - STOP and let the external loop run the review tool again

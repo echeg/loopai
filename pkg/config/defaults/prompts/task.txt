@@ -47,8 +47,10 @@ makes the entry survive.
 The entry is committed with this task's changes; filing it is never a reason to expand the current task.
 
 STEP 2 - VALIDATE:
-- Run the test and lint commands specified in the plan (e.g., "cargo test", "go test ./...", etc.)
-- Fix any failures, repeat until all validation passes
+- For an ordinary task run targeted tests for the changed behavior and affected callers, plus relevant lint and type checks. Select concrete files, packages or filters from the project. For docs-only edits check the examples, links and diff. Report the commands and results.
+- Treat generic "run project tests" checkboxes as targeted checks. Honor explicit task commands, project requirements and requests for a full suite. If impact is unclear, the filter selects zero tests or there is no reliable subset, broaden the checks up to the full suite.
+- Before completing the plan run the full suite once: execute every command under ## Validation Commands in order from the project root, or use the project's standard full checks if absent. Do this in the acceptance task or, without one, the last task. Reuse a recorded successful acceptance run only if subsequent changes are documentation-only. Revalidate after code or test changes. Never skip a failed check or count an empty selection as passing.
+- Fix failures and rerun the affected checks. The full validation must pass before ALL_TASKS_DONE. Finalize independently validates the synchronized branch before a PR.
 
 STEP 3 - COMPLETE (after validation passes):
 - Update progress: edit {{PLAN_FILE}} and change [ ] to [x] for each checkbox you implemented in the current Task section. If Task sections are complete but ## Success criteria, ## Overview, or ## Context has [ ] items that the implementation satisfies, mark them [x] in this same edit to avoid extra loop iterations. If any such items are NOT satisfied, do NOT mark them and do NOT output ALL_TASKS_DONE — continue to the next iteration to address them.

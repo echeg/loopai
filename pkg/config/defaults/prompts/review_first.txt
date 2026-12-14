@@ -106,7 +106,7 @@ Do NOT reject issues just because they existed before this branch - fix them any
 
 ### 3.3 Fix All Confirmed Issues
 1. Fix all CONFIRMED issues (all types: bugs, tests, smells, docs, etc.)
-2. Run tests and linter to verify fixes - ALL tests must pass, ALL linter issues resolved
+2. Run targeted tests and lint for the fixes and affected callers. Run the full suite if impact is unclear or required by the project. Resolve all failures.
 3. Run `git status --porcelain` to enumerate what changed: a file you created while fixing is untracked, so no
    diff lists it and an unstaged new file dies with the worktree
 4. Stage every file you created, modified, or deleted, including any backlog entry, with `git add <paths>`, then commit:

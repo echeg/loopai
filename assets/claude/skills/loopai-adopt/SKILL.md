@@ -131,7 +131,8 @@ All converted plans must satisfy loopai's plan-format rules:
 - Standard sections in order: `## Overview`, `## Context`, `## Development Approach`, `## Testing Strategy`, `## Progress Tracking`, optional `## Technical Details` (when source has architecture/spec details to preserve), `## Implementation Steps`, optional `## Post-Completion`.
 - Task headers use the structural form `### Task <N>: <title>`. The keyword `Task` is **always English**, even when the plan title and task titles are in another natural language. loopai's plan parser only recognizes English `Task` and `Iteration` keywords; localized variants (`Задача`, `タスク`, `Tarea`, etc.) will not be detected.
 - Checkboxes (`- [ ]` / `- [x]`) appear **only inside Task sections**. Do not put checkboxes in Overview, Context, Success criteria, or any other section — they cause the executor to spawn extra iterations.
-- Every Task should end with a "write tests" checkbox and a "run project tests" checkbox, phrased generically (project may be in any language).
+- Use targeted tests for each implementation task. Name relevant files, packages or filters where known. Preserve explicit requirements. Reserve the full suite for acceptance before review and for finalize after base sync. Put the actual full commands in the exact `## Validation Commands` section as plain list items without checkboxes. Replace placeholders, omit unavailable checks and avoid duplicate commands.
+- Every Task should end with a "write tests" checkbox and a "run targeted tests" checkbox, phrased generically (project may be in any language).
 - The final Task is always `### Task <last>: Verify acceptance criteria` containing items that re-run the test suite, run the project linter, and confirm requirements from Overview were met.
 
 Per-format mapping rules:
@@ -142,7 +143,7 @@ Per-format mapping rules:
 - `proposal.md` "## What Changes" → `## Context` (impacted components and constraints)
 - `specs/**/spec.md` delta sections (ADDED / MODIFIED / REMOVED requirements) → `## Technical Details` (concrete behavior changes)
 - `tasks.md` numbered list → `## Implementation Steps` grouped into `### Task N:` sections. Each top-level numbered group becomes a Task; sub-bullets become checkboxes.
-- Add `write tests` and `run project tests` checkboxes to each Task even if absent in source.
+- Add `write tests` and `run targeted tests` checkboxes to each Task even if absent in source.
 - Append a final `### Task <last>: Verify acceptance criteria` Task.
 
 ### spec-kit
@@ -150,7 +151,7 @@ Per-format mapping rules:
 - "Specification" section → `## Overview` and `## Context`
 - "Implementation Plan" / architecture section → `## Technical Details`
 - "Tasks" section → `## Implementation Steps` with one `### Task N:` per logical phase
-- Add `write tests`, `run project tests`, and final `Verify acceptance criteria` Task.
+- Add `write tests`, `run targeted tests`, and final `Verify acceptance criteria` Task.
 
 ### GitHub / GitLab Issue with Checklist
 
@@ -161,7 +162,7 @@ Per-format mapping rules:
   - If the body has H3 sub-headings that group items, preserve those grouping into Tasks.
   - Otherwise, group every 5–7 items into one Task; create a synthetic title summarizing the group.
 - Preserve `- [x]` checked state from the source.
-- Add `write tests` and `run project tests` per Task; append final `Verify acceptance criteria` Task.
+- Add `write tests` and `run targeted tests` per Task; append final `Verify acceptance criteria` Task.
 
 ### Generic Task-List
 
@@ -172,7 +173,7 @@ Per-format mapping rules:
   - Item lines become `- [ ]` checkboxes inside the Task.
   - Preserve checked state if the source uses any form of "done" marker.
 - If grouping is unclear (single flat list, ambiguous heading hierarchy), AskUser before drafting how to split.
-- Add `write tests`, `run project tests`, and final `Verify acceptance criteria` Task.
+- Add `write tests`, `run targeted tests`, and final `Verify acceptance criteria` Task.
 
 ### Free-Form Markdown
 
@@ -181,7 +182,7 @@ Per-format mapping rules:
 - Background, constraints, references → `## Context`.
 - Decompose the body into 3–7 Task groups by logical phase (read carefully; do not invent steps the source does not imply).
 - For each Task, write 3–6 concrete checkboxes that map directly to phrases in the source. Do not embed `[FIXME]` or `???` — if a phrase is too vague, AskUser in Step 3 first.
-- Add `write tests`, `run project tests`, and final `Verify acceptance criteria` Task.
+- Add `write tests`, `run targeted tests`, and final `Verify acceptance criteria` Task.
 
 ### Output Skeleton (all formats)
 
@@ -207,7 +208,7 @@ Per-format mapping rules:
 ## Testing Strategy
 
 - Unit tests required for every code-changing Task
-- Run project tests after each Task before proceeding
+- Run targeted tests after each Task before proceeding
 
 ## Progress Tracking
 
@@ -225,13 +226,13 @@ Per-format mapping rules:
 - [ ] <concrete action>
 - [ ] <concrete action>
 - [ ] write tests for new functionality
-- [ ] run project tests - must pass before next task
+- [ ] run targeted tests - must pass before next task
 
 ### Task 2: <title>
 
 - [ ] <concrete action>
 - [ ] write tests for new/changed functionality
-- [ ] run project tests - must pass before next task
+- [ ] run targeted tests - must pass before next task
 
 ### Task <last>: Verify acceptance criteria
 
@@ -377,6 +378,6 @@ The explicit file path and `--only` keep unrelated staged changes out of the com
 - Never write to `docs/plans/` without an explicit user-confirmed slug.
 - Never silently overwrite an existing target file.
 - Never embed placeholder markers (`???`, `TBD`, `[FIXME]`) in the output — AskUser before drafting instead.
-- Never assume the target project is a specific language. Test/run-test checkboxes must use generic phrasing such as "write tests" and "run project tests".
+- Never assume the target project is a specific language. Test/run-test checkboxes must use generic phrasing such as "write tests" and "run targeted tests".
 - Never cite loopai internal source files (e.g., `pkg/...`) in the converted plan content.
 - Do not run tests or linters or push. Commit only the prepared output plan as described above.

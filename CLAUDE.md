@@ -364,6 +364,11 @@ because it owns `ALL_TASKS_DONE` and filing is dismissal-equivalent, so an unbou
 let the executor file its own defect and tick the checkboxes. That bound names the branch and not the
 current task: the task phase runs one task per iteration on the same branch, so a justification scoped to
 "this task's own work" would leave an earlier task's defect filable and `ALL_TASKS_DONE` still reachable.
+The default task prompt scopes ordinary checks to affected behavior and callers. Keep the plan and
+adoption skills aligned with make_plan.txt. The final acceptance task runs the full validation list
+before review, and finalize runs it again after base sync. Review fixes use focused checks by default.
+This policy lives in the prompts. The validation timer observes commands and does not execute them.
+
 `task.txt` is also the one capture path whose in-phase commit sits behind a success gate — STEP 3 runs only
 after validation passes — so its `TASK_FAILED` branch commits any filed entry on its own through the
 pathspec form first: a fresh `--worktree` run is removed with `--force` on failure, and a staged but

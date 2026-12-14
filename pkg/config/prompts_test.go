@@ -912,3 +912,19 @@ func TestPromptLoader_Load_GenAgentsPrompt_GlobalOverridesEmbedded(t *testing.T)
 
 	assert.Equal(t, "custom gen agents prompt", prompts.GenAgents)
 }
+
+func TestDefaultValidationScope(t *testing.T) {
+	p, err := newPromptLoader(defaultsFS).Load("", t.TempDir())
+	require.NoError(t, err)
+	for name, prompt := range map[string]string{
+		"task": p.Task, "plan": p.MakePlan, "first review": p.ReviewFirst,
+		"second review": p.ReviewSecond, "codex": p.Codex, "custom": p.CustomEval,
+	} {
+		assert.Contains(t, prompt, "targeted tests", name)
+		assert.NotContains(t, prompt, "ALL tests must pass", name)
+	}
+	assert.Contains(t, p.Task, "filter selects zero tests")
+	assert.Contains(t, p.Task, "full validation must pass before ALL_TASKS_DONE")
+	assert.Contains(t, p.MakePlan, "## Validation Commands")
+	assert.Contains(t, p.Finalize, "Run every validation command listed above, in order")
+}

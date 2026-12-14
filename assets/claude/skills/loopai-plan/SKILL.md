@@ -180,6 +180,7 @@ Check `docs/plans/` for existing files, then create `docs/plans/YYYYMMDD-<task-n
 - Dependencies identified: [dependencies]
 
 ## Development Approach
+- Use targeted tests for each implementation task. Name relevant files, packages or filters where known. Preserve explicit requirements. Reserve the full suite for acceptance before review and for finalize after base sync. Put the actual full commands in the exact `## Validation Commands` section as plain list items without checkboxes. Replace placeholders, omit unavailable checks and avoid duplicate commands.
 - **Testing approach**: Regular (code first, then tests) [TDD only if the user's request explicitly asked for it]
 - Complete each task fully before moving to the next
 - Make small, focused changes
@@ -190,9 +191,9 @@ Check `docs/plans/` for existing files, then create `docs/plans/YYYYMMDD-<task-n
   - add new test cases for new code paths
   - update existing test cases if behavior changes
   - tests cover both success and error scenarios
-- **CRITICAL: all tests must pass before starting next task** - no exceptions
+- **CRITICAL: targeted tests must pass before starting next task** - no exceptions
 - **CRITICAL: update this plan file when scope changes during implementation**
-- Run tests after each change
+- Run targeted tests for the affected behavior
 - Maintain backward compatibility
 
 ## Testing Strategy
@@ -223,6 +224,10 @@ Check `docs/plans/` for existing files, then create `docs/plans/YYYYMMDD-<task-n
      - <YYYY-MM-DD> <source>: **rejected** - "<the point>" - <one-line reasoning>
      NEVER put checkboxes in this section. -->
 
+## Validation Commands
+- <exact full test command from the repository root>
+- <other required checks, one command per plain list item>
+
 ## Implementation Steps
 
 <!--
@@ -244,7 +249,7 @@ Example (NOTICE: tests are separate checklist items):
 - [ ] implement secure hashing with configurable cost
 - [ ] write tests for HashPassword (success + error cases)
 - [ ] write tests for VerifyPassword (success + error cases)
-- [ ] run project tests - must pass before task 2
+- [ ] run targeted tests - must pass before task 2
 
 ### Task 2: Add user registration endpoint
 - [ ] create `POST /api/users` handler
@@ -252,7 +257,7 @@ Example (NOTICE: tests are separate checklist items):
 - [ ] integrate with password hashing utility
 - [ ] write tests for handler success case with table-driven cases
 - [ ] write tests for handler error cases (invalid input, missing fields)
-- [ ] run project tests - must pass before task 3
+- [ ] run targeted tests - must pass before task 3
 -->
 
 ### Task 1: [specific name - what this task accomplishes]
@@ -260,14 +265,14 @@ Example (NOTICE: tests are separate checklist items):
 - [ ] [specific action with file reference - code implementation]
 - [ ] write tests for new/changed functionality (success cases)
 - [ ] write tests for error/edge cases
-- [ ] run tests - must pass before next task
+- [ ] run targeted tests - must pass before next task
 
 ### Task N-1: Verify acceptance criteria
 - [ ] verify all requirements from Overview are implemented
 - [ ] verify edge cases are handled
-- [ ] run full test suite (unit tests)
-- [ ] run e2e tests if project has them
-- [ ] run linter - all issues must be fixed
+- [ ] run all Validation Commands, including the full test suite
+- [ ] confirm the full checks included available e2e tests
+- [ ] confirm the project linter passed
 - [ ] verify test coverage meets project standard (80%+)
 
 *Note: manual testing, deployment verification, and external checks go in Post-Completion (no checkboxes). Task section checkboxes must be automatable by the agent.*
@@ -433,7 +438,7 @@ Then use AskUserQuestion — "How do you want to proceed?" — with "Start imple
    - STOP before moving to next task
    - Add tests for all new functionality
    - Update tests for modified functionality
-   - Run project test command
+   - Run the targeted test command
    - Mark completed items with `[x]` in plan file
    - **Use TodoWrite tool to track progress and mark todos completed immediately (do not batch)**
 
@@ -445,7 +450,7 @@ Then use AskUserQuestion — "How do you want to proceed?" — with "Start imple
 3. **Only proceed to next task when**:
    - All task items completed and marked `[x]`
    - Tests written/updated
-   - All tests passing
+   - All required checks for this task passing
 
 4. **Plan tracking during implementation**:
    - Update checkboxes immediately when tasks complete

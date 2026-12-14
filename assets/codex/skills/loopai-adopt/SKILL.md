@@ -80,10 +80,11 @@ Offer concrete options as a numbered list. When the question is genuinely open-e
 Every converted plan must satisfy loopai's format rules:
 
 - The file opens with a `# <Plan Title>` H1.
-- Sections in order: `## Overview`, `## Context`, `## Development Approach`, `## Testing Strategy`, `## Progress Tracking`, optional `## Technical Details`, `## Implementation Steps`, optional `## Post-Completion`.
+- Sections in order: `## Overview`, `## Context`, `## Development Approach`, `## Testing Strategy`, `## Progress Tracking`, optional `## Technical Details`, `## Validation Commands`, `## Implementation Steps`, optional `## Post-Completion`.
 - Task headings use the structural form `### Task <N>: <title>`. The keyword is **always English** even when the rest of the plan is not: loopai's parser recognizes only `Task` and `Iteration`, so localized variants are never detected.
 - Checkboxes appear **only inside Task sections**. One in Overview, Context, or success criteria makes the executor spawn extra iterations.
-- Every Task ends with a write-tests checkbox and a run-project-tests checkbox, phrased generically since the target project may be in any language.
+- Use targeted tests for each implementation task. Name relevant files, packages or filters where known. Preserve explicit requirements. Reserve the full suite for acceptance before review and for finalize after base sync. Put the actual full commands in the exact `## Validation Commands` section as plain list items without checkboxes. Replace placeholders, omit unavailable checks and avoid duplicate commands.
+- Every Task ends with a write-tests checkbox and a run-targeted-tests checkbox, phrased generically since the target project may be in any language.
 - The last Task is always `### Task <last>: Verify acceptance criteria`, re-running the suite and linter and confirming the Overview requirements.
 
 Per-format mapping:

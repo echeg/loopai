@@ -80,6 +80,10 @@ Emit the plan draft:
 - Files involved: <list relevant files>
 ...
 
+## Validation Commands
+- <exact full test command from the repository root>
+- <other required checks, one command per plain list item>
+
 ## Implementation Steps
 ...
 <<<RALPHEX:END>>>
@@ -130,11 +134,12 @@ Write the accepted plan to disk:
 - Dependencies: <external dependencies if any>
 
 ## Development Approach
+- Use targeted tests for each implementation task. Name relevant files, packages or filters where known. Preserve explicit requirements. Reserve the full suite for acceptance before review and for finalize after base sync. Put the actual full commands in the exact `## Validation Commands` section as plain list items without checkboxes. Replace placeholders, omit unavailable checks and avoid duplicate commands.
 - **Testing approach**: Regular (code first, then tests). Write TDD (test first) only when the plan description explicitly asks for it; never ask the user which approach to use
 - Complete each task fully before moving to the next
 - <Any project-specific approaches>
 - **CRITICAL: every task MUST include new/updated tests**
-- **CRITICAL: all tests must pass before starting next task**
+- **CRITICAL: targeted tests must pass before starting next task**
 
 ## Decision Log
 <!-- Omit this whole section from a first-time plan. Add it only when revising after feedback or
@@ -142,6 +147,10 @@ Write the accepted plan to disk:
      - <YYYY-MM-DD> <source>: **accepted** - <what changed and where>
      - <YYYY-MM-DD> <source>: **rejected** - "<the point>" - <one-line reasoning>
      NEVER put checkboxes in this section. -->
+
+## Validation Commands
+- <exact full test command from the repository root>
+- <other required checks, one command per plain list item>
 
 ## Implementation Steps
 
@@ -154,7 +163,7 @@ Write the accepted plan to disk:
 - [ ] first implementation step
 - [ ] second implementation step
 - [ ] write tests for this task
-- [ ] run project test suite - must pass before task 2
+- [ ] run targeted tests - must pass before task 2
 
 ### Task 2: <Title>
 ...
@@ -163,8 +172,8 @@ Write the accepted plan to disk:
 
 ### Task N: Verify acceptance criteria
 
-- [ ] run full test suite (use project-specific command)
-- [ ] run linter (use project-specific command)
+- [ ] run all Validation Commands, including the full test suite
+- [ ] confirm the project linter passed
 - [ ] verify test coverage meets 80%+
 
 ### Task N+1: Update documentation

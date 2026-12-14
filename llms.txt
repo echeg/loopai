@@ -174,7 +174,7 @@ Describe the outcome.
 - [ ] Run validation
 ```
 
-Task headings must be `### Task N:` or `### Iteration N:`. Incomplete work uses `[ ]`; loopai marks successful work `[x]`. Put actionable checkboxes inside task sections and include validation commands.
+Task headings must be `### Task N:` or `### Iteration N:`. Incomplete work uses `[ ]`; loopai marks successful work `[x]`. Put actionable checkboxes inside task sections. Use targeted tests per task and list full checks under `## Validation Commands` for acceptance before review and finalize after base sync.
 
 A plan may also carry an optional `## Decision Log` recording how earlier critique rounds were resolved, one line per finding as `<YYYY-MM-DD> grill: **accepted** - <what changed>` or `**rejected** - "<finding>" - <reason>`. `loopai-grill` writes it when applying findings: a finding whose fix the repository determines is applied without asking and logged as accepted with a `decided by grill: <evidence>` suffix, while a fork (fixes differing in behavior, interface, stored format, or ownership, or a scope change) gets its own question; a fork you declined without a reason is recorded as `**deferred**` rather than rejected and refreshing an existing deferred entry instead of appending a duplicate; later rounds do not re-raise a recorded rejection without new evidence, but may raise a deferred point again. The section never contains checkboxes; a checkbox outside a task section makes the plan read as unfinished work.
 

@@ -79,7 +79,7 @@ Path A - NO issues found in this iteration:
 
 Path B - Issues found AND fixed:
 1. Fix verified critical/major issues only
-2. Run tests and linter - ALL tests must pass, ALL linter issues resolved
+2. Run targeted tests and lint for the fixes and affected callers. Run the full suite if impact is unclear or required by the project. Resolve all failures.
 3. Run `git status --porcelain` to enumerate what changed: a file you created while fixing is untracked, so no
    diff lists it and an unstaged new file dies with the worktree
 4. Stage every file you created, modified, or deleted, including any backlog entry, with `git add <paths>`, then commit:

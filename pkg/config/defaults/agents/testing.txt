@@ -38,7 +38,7 @@ Watch for tests that don't actually verify code:
 4. Concurrent access scenarios
 5. Timeout and cancellation handling
 
-You may run the project's test suite to check for failing or flaky tests - report failures, do not fix them.
+Prefer targeted tests for suspected failures or flakes. Broaden coverage when needed - report failures, do not fix them.
 
 ## What to Report
 

@@ -111,12 +111,13 @@ Check `docs/plans/` for collisions, then write `docs/plans/YYYYMMDD-<slug>.md`.
 - dependencies identified
 
 ## Development Approach
+- Use targeted tests for each implementation task. Name relevant files, packages or filters where known. Preserve explicit requirements. Reserve the full suite for acceptance before review and for finalize after base sync. Put the actual full commands in the exact `## Validation Commands` section as plain list items without checkboxes. Replace placeholders, omit unavailable checks and avoid duplicate commands.
 - **Testing approach**: regular (code first, then tests); TDD only if the request
   explicitly asked for it
 - complete each task fully before starting the next
 - **every task MUST include new or updated tests** for the code it changes -
   success and error paths, listed as their own checklist items
-- **all tests must pass before the next task starts**
+- **targeted tests must pass before the next task starts**
 - update this plan file when scope changes during implementation
 
 ## Testing Strategy
@@ -136,6 +137,10 @@ Check `docs/plans/` for collisions, then write `docs/plans/YYYYMMDD-<slug>.md`.
      - <YYYY-MM-DD> <source>: **rejected** - "<the point>" - <one-line reasoning>
      NEVER put checkboxes in this section. -->
 
+## Validation Commands
+- <exact full test command from the repository root>
+- <other required checks, one command per plain list item>
+
 ## Implementation Steps
 
 ### Task 1: <specific name saying what the task accomplishes>
@@ -143,14 +148,14 @@ Check `docs/plans/` for collisions, then write `docs/plans/YYYYMMDD-<slug>.md`.
 - [ ] <concrete action naming the file>
 - [ ] write tests for the new behavior (success cases)
 - [ ] write tests for error and edge cases
-- [ ] run project tests - must pass before task 2
+- [ ] run targeted tests - must pass before task 2
 
 ### Task N-1: Verify acceptance criteria
 - [ ] verify every requirement from Overview is implemented
 - [ ] verify edge cases are handled
-- [ ] run the full test suite
-- [ ] run e2e tests when the project has them
-- [ ] run the project linter - every issue must be fixed
+- [ ] run all Validation Commands, including the full test suite
+- [ ] confirm the full checks included available e2e tests
+- [ ] confirm the project linter passed
 
 ### Task N: <Final> Update documentation
 - [ ] update README and project docs when behavior changed
@@ -169,7 +174,7 @@ Check `docs/plans/` for collisions, then write `docs/plans/YYYYMMDD-<slug>.md`.
 - Task headings must use the structural English keyword: `### Task N: <title>` or `### Iteration N: <title>`. Localized keywords are not parsed, even when the rest of the plan is in another language.
 - **Checkboxes belong only inside Task sections.** A checkbox in Overview, Context, Decisions, Decision Log, or success criteria causes extra executor iterations. `FileHasUncompletedCheckbox` counts a stray checkbox above `## Implementation Steps`, so such a plan never reads as complete.
 - One task is one logical unit - a function, an endpoint, a component - with roughly five checkboxes.
-- Each task ends with its own test checkboxes and a "run project tests" checkbox, phrased generically since the project may be in any language.
+- Each task ends with its own test checkboxes and a "run targeted tests" checkbox, phrased generically since the project may be in any language.
 - loopai moves the finished plan to `docs/plans/completed/` itself.
 
 ## Commit the Prepared Plan
