@@ -87,7 +87,9 @@ spec file or invoke `superpowers:writing-plans`.
 `loopai:loopai-brainstorm-v2` is the same pipeline for a user who usually accepts
 the recommended option: it asks one question at a time only about direction (goal,
 scope, order, non-goals), verifies every fork against the code first, decides the
-implementation forks itself in one decision table, presents the design in one
+implementation forks in dependency order and offers details via `?3`. A reply
+of `3B` accepts 1–2, chooses B for 3 and leaves later items unread. It revises
+dependent items and finishes the review, presents the design in one
 message, and has `loopai:loopai-plan` run a `loopai:loopai-grill` round before
 offering to launch. Decided forks are logged as accepted only, never as rejected
 alternatives, so the grill can still challenge them.

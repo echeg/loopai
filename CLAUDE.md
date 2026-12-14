@@ -110,11 +110,13 @@ top-level symlink.
 recommended option. It splits open points by one observable test, whether the repository can answer
 them: direction questions (intent, live data, order of work, non-goals) are still asked one per
 message, while mechanism forks are verified against the base branch first and then decided from
-the evidence, shown in one decision table with one "Accept all / Review one by one" question, and
-a fork with no evidence either way is promoted to a question. The design is presented in one
+the evidence. A fork with no evidence either way becomes a question. Show numbered decisions
+in dependency order with reasons folded or available via `?3`. A reply of `3B` accepts 1–2 and
+selects B for 3. Recompute dependents and show the unread remainder from 4 onward. Keep
+"Accept all" and "Review one by one" available. The design is presented in one
 message with one approval. The handoff asks `loopai-plan` to log every decided fork as `accepted`
 with its evidence and to log `rejected` only what the user turned down, since the grill critics skip
-a recorded rejection and the user never judged those alternatives. The Claude copy also asks
+a recorded rejection and choosing one option leaves the others open to critique. The Claude copy also asks
 `loopai-plan` to run the grill round before its first launch question, as the "Grill the plan first"
 option would; `loopai-plan`'s Step 3 honors that pre-selection. Codex has no `loopai-grill`, so its
 copy tells the user to run the `loopai-grill` skill with the plan path from Claude Code before launching.

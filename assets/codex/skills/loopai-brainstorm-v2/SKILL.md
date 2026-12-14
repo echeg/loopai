@@ -43,7 +43,7 @@ Complete these activities in order:
 2. Assess whether the request fits one implementation plan; decompose oversized work before refining it.
 3. Verify every open point against the code and classify it as a direction question or a mechanism fork.
 4. Ask the direction questions one at a time, only those among purpose, scope, constraints, order of work, success criteria, and non-goals that the repository cannot answer; state the rest in the design.
-5. Decide the mechanism forks yourself and show them in one decision table with one question.
+5. Propose mechanism decisions in dependency order and resolve all pending items.
 6. Present the whole design in one message and get one approval.
 7. Hand off to `$loopai-plan` and name the grill round the user should run from Claude Code.
 
@@ -53,7 +53,7 @@ Every open point is either a direction question or a mechanism fork. Classify it
 
 - **Direction question: ask it.** The answer lives outside the repository: product intent, who the users are, whether live data or a running deployment exists, what to leave out, the order of several projects, acceptable risk. Ask these one per message, as before. They are the questions whose answers change the plan.
 - **Mechanism fork: decide it.** The goal is agreed and the options are implementations of it, and the repository supplies the evidence: an existing pattern, a comment stating a principle, a similar earlier feature, a backlog entry, a test. Decide it, record the evidence, and do not ask.
-- **Promotion.** A mechanism fork becomes a direction question when, after verification, no evidence favors one option. Mark a decided fork that is hard to reverse (schema, public API, data migration, external contract) with ⚠️ in the decision table so the user sees it at a glance; the marker does not by itself make it a question. A decided fork whose evidence touches user intent stays in the table; when the user needs to see it before answering a direction question, put it in that question's recommendation text rather than asking it on its own.
+- **Promotion.** A mechanism fork becomes a direction question when, after verification, no evidence favors one option. Mark a decided fork that is hard to reverse (schema, public API, data migration, external contract) with ⚠️ in the visible decision list so the user sees it at a glance; the marker does not by itself make it a question. A decided fork whose evidence touches user intent stays in the list; when the user needs to see it before answering a direction question, put it in that question's recommendation text rather than asking it on its own.
 
 ## Understand the Idea
 
@@ -76,13 +76,31 @@ A fork written from memory of the branch or the earlier conversation, without th
 
 ## Decide Mechanism Forks
 
-After the direction questions are answered, collect every mechanism fork into one message with one table:
+After resolving direction, state the agreed goal and scope in one line. Drop unnecessary work. If there are no mechanism decisions, go straight to the design.
 
-| Decision | Chosen | Alternatives not taken | Evidence |
-|---|---|---|---|
-| short name of the fork | the option and one line of why | one line each | `file:line` or commit |
+Show one numbered list, prerequisites before dependents. Among independent decisions put the broadest impact first. A typical order is architecture, data and external contracts, component interactions, implementation details, then testing. Actual dependencies take precedence.
 
-Apply YAGNI ruthlessly: remove features, abstractions, and extensibility that are not needed for the stated success criteria. Then ask one question, "Accept these decisions?", as a numbered list: "1. Accept all (Recommended)", "2. Review one by one" (present each fork as a numbered-list question in turn, as `$loopai-brainstorm` does). The user can also name specific decisions to change in free text; revise those and show the table again.
+Lead with the proposed outcome (A) on one line per item. Keep ⚠️ and any consequential risk visible. Label real alternatives B, C, etc. Put reasons, evidence and trade-offs in collapsed blocks below the list, for example:
+
+```markdown
+3. ⚠️ A — Keep the existing public response shape. B — Version the endpoint.
+
+<details>
+<summary>3 · Why keep the response shape?</summary>
+
+A keeps existing clients working (see `client.go:42`). B allows a cleaner schema but requires a migration.
+
+</details>
+```
+
+If folding is unavailable or uncertain, show the same short lines and offer details on demand via `?3`. Keep evidence for the handoff in either mode.
+
+Offer "1. Accept all (Recommended)" and "2. Review one by one", plus codes or free text in the same prompt. Include a brief key using actual item numbers: "3B accepts 1–2, picks B for 3 and leaves the rest unread. ?3 shows details."
+
+- Resolve codes against the latest displayed list. `3B` accepts the displayed defaults of all pending items before 3, selects B for 3, and leaves **every later item unread**, including independent ones. `3A` works the same way for the default. A bare menu number selects a menu action.
+- Recheck dependent decisions against the new choice, including indirect dependencies. Drop obsolete items, add newly required ones and ask any new direction question first. Briefly confirm the choice and show only the remaining list in dependency order, continuing after the accepted prefix (4 onward in this example). Keep surviving IDs stable where possible and flag any renumbering. If a change invalidates an accepted decision, reopen it and affected dependents explicitly.
+- `?3` reveals details without accepting anything. For an unknown code or ambiguous reply, clarify without advancing. Free text changes only what it names. Never infer acceptance of unrelated items from a comment.
+- "Accept all" confirms the displayed pending items. "Review one by one" walks through them individually with the same dependency checks. Proceed to design only when nothing is pending. A code resolving the last item still requires separate design approval. Reopen affected decisions if a design revision changes them.
 
 ## Present the Design
 
@@ -102,11 +120,11 @@ After the design is approved:
    - rejected alternatives and their trade-offs
    - verified project facts and constraints
    - success criteria, non-goals, and testing expectations
-   - the decision table
+   - the final decisions with their evidence, distinguishing explicit choices from defaults accepted in bulk
 2. Invoke `$loopai-plan` with that summary and the instructions below in the same message, so they travel with the invocation rather than resting on earlier conversation, and instruct it to record that context in the plan's `## Decisions` section and to add a `## Decision Log` section (no checkboxes there) with:
-   - one **accepted** entry per decided mechanism fork, naming what was chosen and its evidence;
+   - one **accepted** entry per decided mechanism fork, naming the final choice and its basis (cite the user’s selection for an override, never invent a reason);
    - one **rejected** entry only for a point the user turned down in a direction question, with a reason the user actually stated; an option they merely did not pick carries no reason and is not logged.
-   The alternatives of a decided fork are deliberately not logged as rejected: the grill critics skip a recorded rejection, and these alternatives were never judged by the user, so they must stay open to critique.
-3. Instruct `$loopai-plan` to ask nothing already answered. Codex has no `loopai-grill`, so after the plan is saved tell the user that the decided forks were not reviewed by a human and name the step to take from Claude Code before launching: the `loopai-grill` skill with the plan path.
+   The alternatives of a decided fork are deliberately not logged as rejected: the grill critics skip a recorded rejection, and selecting B does not rule out reconsidering A.
+3. Instruct `$loopai-plan` to ask nothing already answered. Codex has no `loopai-grill`, so after the plan is saved identify any decisions accepted in bulk and name the step to take from Claude Code before launching: the `loopai-grill` skill with the plan path.
 
 Do not create a design spec file. The loopai plan is the durable output of this workflow. A slim architecture decision record is allowed only as a rare exception when the user explicitly requests one for a long-lived architectural decision; it does not replace the `$loopai-plan` handoff.
