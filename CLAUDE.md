@@ -1521,6 +1521,12 @@ trigger, because a successful review path B emits no marker. This matters more h
 phrase in narration would otherwise loop forever or rotate accounts for nothing. A non-JSON limit
 line with a non-zero exit, as `You're out of usage credits` arrives, still classifies.
 
+For native Claude Code, the executor factory sets `DenyScheduleWakeup` on
+every phase. The executor adds `--disallowedTools=ScheduleWakeup` after
+applying the external review policy. Claude combines repeated deny lists.
+This keeps pending wakeups from holding a completed session open. Custom
+provider wrappers retain their existing argument contract.
+
 Claude command timing pairs foreground Bash `tool_use` and `tool_result` events
 by tool-use ID and measures their arrival times; background Bash calls are
 omitted because their first result is not process completion. Codex accepts both

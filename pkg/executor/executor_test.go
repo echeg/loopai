@@ -1236,6 +1236,36 @@ func TestClaudeExecutor_Run_NormalArgsUnchangedByExternalReviewPolicy(t *testing
 	}
 }
 
+func TestClaudeExecutor_Run_DenyScheduleWakeup(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     string
+		external bool
+		want     []string
+	}{
+		{"explicit empty args", "", false, nil},
+		{"custom restrictions", "--disallowed-tools Bash Read --allowedTools ScheduleWakeup", false,
+			[]string{"--disallowed-tools", "Bash", "Read", "--allowedTools", "ScheduleWakeup"}},
+		{"external review", "--dangerously-skip-permissions", true,
+			[]string{"--permission-mode=plan", "--disallowedTools=Edit,Write,NotebookEdit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			mock := &mocks.CommandRunnerMock{
+				RunFunc: func(_ context.Context, _ string, args ...string) (io.Reader, func() error, error) {
+					got = args
+					return strings.NewReader(""), func() error { return nil }, nil
+				},
+			}
+			e := ClaudeExecutor{ArgsSet: true, Args: tc.args, DenyScheduleWakeup: true,
+				ExternalReview: tc.external, cmdRunner: mock}
+			result := e.Run(t.Context(), "test")
+			require.NoError(t, result.Error)
+			assert.Equal(t, append(tc.want, "--disallowedTools=ScheduleWakeup", "--print"), got)
+		})
+	}
+}
+
 func TestClaudeExecutor_Run_ExternalReviewFailureAndCancellation(t *testing.T) {
 	t.Run("start failure retains review policy", func(t *testing.T) {
 		var gotArgs []string

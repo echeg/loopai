@@ -259,8 +259,10 @@ func ResolveExternalReviewerModelEffort(provider, spec string) (model, effort st
 }
 
 // applyClaudeAppConfig copies AppConfig-sourced fields onto a claude executor.
-// no-op when AppConfig is nil.
+// Only native Claude Code accepts the wakeup restriction reliably. Wrappers
+// may require an empty argument list apart from --print.
 func (cfg Config) applyClaudeAppConfig(e *executor.ClaudeExecutor) {
+	e.DenyScheduleWakeup = cfg.AppConfig == nil || cfg.AppConfig.IsRealClaudeCommand()
 	if cfg.AppConfig == nil {
 		return
 	}

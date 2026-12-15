@@ -1054,6 +1054,28 @@ func TestRunner_ClaudeMdSetupHint_FiredOnceAcrossMultipleRunnerConstructions(t *
 	assert.Contains(t, captured[0], "ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md")
 }
 
+func TestExecutorFactory_DisablesScheduleWakeupForNativeClaudeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		app  *config.Config
+		want bool
+	}{
+		{"defaults", nil, true},
+		{"native", &config.Config{ClaudeCommand: "claude"}, true},
+		{"absolute path", &config.Config{ClaudeCommand: filepath.Join(t.TempDir(), "claude")}, true},
+		{"wrapper", &config.Config{ClaudeCommand: "custom-claude"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{AppConfig: tc.app, TaskModel: "claude:sonnet", ReviewModel: "claude:opus",
+				ExternalReviewers: []config.ReviewerSpec{{Provider: config.ExternalReviewToolClaude}}}
+			_, execs := (&executorFactory{}).Build(cfg, newRunnerMockLogger("progress.txt"))
+			for _, e := range []Executor{execs.Task, execs.Review, externalExecutor(t, execs)} {
+				assert.Equal(t, tc.want, e.(*executor.ClaudeExecutor).DenyScheduleWakeup)
+			}
+		})
+	}
+}
+
 func TestExecutorFactory_WiresCommandTimingHandlerToClaudeAndCodex(t *testing.T) {
 	var calls atomic.Int32
 	handler := func(string, time.Duration) { calls.Add(1) }

@@ -17,6 +17,8 @@
 claude_command = claude
 
 # claude_args: arguments passed to claude command
+# loopai always disables ScheduleWakeup for native Claude Code so a pending
+# timer cannot delay the next phase. Custom wrapper arguments are unchanged.
 # --dangerously-skip-permissions: bypass permission prompts for autonomous execution
 # --output-format stream-json: output JSON events for progress tracking
 # --verbose: enable detailed logging

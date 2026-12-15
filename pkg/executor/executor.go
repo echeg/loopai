@@ -453,6 +453,7 @@ type ClaudeExecutor struct {
 	Command              string                                // command to execute, defaults to "claude"
 	Args                 string                                // additional arguments (space-separated), defaults to standard args
 	ArgsSet              bool                                  // true when Args was explicitly set, including an empty value
+	DenyScheduleWakeup   bool                                  // prevent pending Claude wakeups from holding a completed phase open
 	ExternalReview       bool                                  // enforce the read-only-intent external review argument policy
 	Model                string                                // model override (e.g., "fable", "opus", "sonnet", "haiku"); empty = CLI default
 	Effort               string                                // reasoning effort override (e.g., "low", "medium", "high", "xhigh", "max"); empty = CLI default
@@ -503,6 +504,11 @@ func (e *ClaudeExecutor) Run(ctx context.Context, prompt string) Result {
 	if e.Effort != "" {
 		args = stripFlag(args, "--effort")
 		args = append(args, "--effort", e.Effort)
+	}
+	// Claude accumulates repeated deny lists. Add this after the external review
+	// policy has replaced the configured list, so both restrictions survive.
+	if e.DenyScheduleWakeup {
+		args = append(args, "--disallowedTools=ScheduleWakeup")
 	}
 	// always append --print to enable non-interactive mode; mirrors old -p flag that was
 	// always appended. wrapper scripts ignore unknown flags via '*) shift ;;' catch-all.

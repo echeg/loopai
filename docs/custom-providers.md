@@ -123,6 +123,12 @@ loopai prompts instruct the agent to emit phase-specific signals such as `<<<RAL
 <claude_command> <claude_args...> [--model <model>] [--effort <level>] --print
 ```
 
+For the native `claude` command, including an absolute path to it, loopai adds
+`--disallowedTools=ScheduleWakeup` before `--print` in every phase. This keeps
+a pending timer from delaying the next phase. The restriction also applies
+with `--claude-args=`. A custom wrapper that launches Claude Code under a
+different command name can pass the same flag itself.
+
 `--model` and `--effort` are injected when the current phase's `plan_model`/`task_model`/`review_model` spec provides them (the model and effort segments of `claude:model[:effort]`). A wrapper's model names need no Claude spelling: loopai skips the provider/model mismatch check when `claude_command` is a custom command, so `task_model = claude:gpt-5:high` reaches a codex-backed wrapper as `--model gpt-5 --effort high`. A spec from before provider prefixes, such as `task_model = gpt-5:high`, stops loopai at startup; with a custom `claude_command` the error suggests `claude:gpt-5:high`, which keeps the phase on the wrapper, rather than a `codex:` rewrite that would move it to the native codex CLI. Either, both, or neither may be present. Any matching flag already in `claude_args` is stripped before injection to avoid duplicates. Wrappers that don't implement these flags will ignore them via the catch-all `*) shift ;;` pattern.
 
 The prompt is passed via stdin (not as a CLI argument). This avoids the cmd.exe 8191-character command-line limit on Windows, where large prompts (e.g., after variable expansion) can exceed the limit.
