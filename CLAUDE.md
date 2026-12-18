@@ -29,6 +29,7 @@ make install-codex-skills # copy the Codex skills into ${CODEX_HOME:-~/.codex}/s
 make check-plugin   # validate Claude plugin and marketplace manifests
 make test-plugin    # regression tests for manifest validation
 make test-grill-skill # validate loopai-grill metadata and workflow contracts
+make test-brainstorm-v2-skill # check the decision review and handoff to planning on both hosts
 make test-report-docs # check skill inventories and report contracts in documentation
 make test-launch-history-skills # launch-history snippet and contract in the six launch skills, plus loopai-plan's cfgval
 make test-skill-contract # execute the shared skill contract snippet against stub binaries
@@ -110,11 +111,14 @@ top-level symlink.
 recommended option. It splits open points by one observable test, whether the repository can answer
 them: direction questions (intent, live data, order of work, non-goals) are still asked one per
 message, while mechanism forks are verified against the base branch first and then decided from
-the evidence. A fork with no evidence either way becomes a question. Show numbered decisions
-in dependency order with reasons folded or available via `?3`. A reply of `3B` accepts 1–2 and
-selects B for 3. Recompute dependents and show the unread remainder from 4 onward. Keep
-"Accept all" and "Review one by one" available. The design is presented in one
-message with one approval. The handoff asks `loopai-plan` to log every decided fork as `accepted`
+the evidence. A fork with no evidence either way becomes a question. Summarize the design,
+constraints and risks before asking for a choice. Show numbered decisions in dependency order
+with reasons folded or available via `?3`. A reply of `3B` accepts 1–2 and selects B for 3.
+Recompute dependents and show the unread remainder from 4 onward. Offer "Accept all and write plan"
+and "Review one by one". Accepting the last item by any route approves the design and goes
+straight to `loopai-plan`. Ask again only about unresolved choices or new material consequences.
+If there is no decision list and the user has yet to approve the proposal, ask once.
+The handoff asks `loopai-plan` to log every decided fork as `accepted`
 with its evidence and to log `rejected` only what the user turned down, since the grill critics skip
 a recorded rejection and choosing one option leaves the others open to critique. The Claude copy also asks
 `loopai-plan` to run the grill round before its first launch question, as the "Grill the plan first"

@@ -11,7 +11,7 @@ metadata:
 
 Turn an idea into an approved design, then pass that design directly to `$loopai-plan`. Ask the user only what the repository cannot answer; decide the rest from the code and let a grill round check those decisions.
 
-**Hard gate**: do not write code, scaffold a project, or take any implementation action until you have presented a design and the user has approved it. The only skill invoked after brainstorming is `$loopai-plan`.
+**Approval authorizes only the handoff to `$loopai-plan`.** Do not write code, scaffold a project, invoke an implementation skill or launch a run during brainstorming.
 
 ## Skill Contract Check
 
@@ -43,9 +43,8 @@ Complete these activities in order:
 2. Assess whether the request fits one implementation plan; decompose oversized work before refining it.
 3. Verify every open point against the code and classify it as a direction question or a mechanism fork.
 4. Ask the direction questions one at a time, only those among purpose, scope, constraints, order of work, success criteria, and non-goals that the repository cannot answer; state the rest in the design.
-5. Propose mechanism decisions in dependency order and resolve all pending items.
-6. Present the whole design in one message and get one approval.
-7. Hand off to `$loopai-plan` and name the grill round the user should run from Claude Code.
+5. Show the design, its constraints and the proposed decisions together. Resolve pending items in dependency order.
+6. On the final choice, hand off to `$loopai-plan` and name the grill round the user should run from Claude Code.
 
 ## Two Classes of Questions
 
@@ -74,16 +73,20 @@ Verification comes before the direction questions, not after them: a question wr
 
 A fork written from memory of the branch or the earlier conversation, without this check, is the wrong shape: it asks the user to choose between an option and something that already exists.
 
-## Decide Mechanism Forks
+## Present the Design and Decisions
 
-After resolving direction, state the agreed goal and scope in one line. Drop unnecessary work. If there are no mechanism decisions, go straight to the design.
+After resolving direction, state the agreed goal and scope in one line. Drop unnecessary work and prefer small, independently testable components. Briefly explain how they work together, what happens on failure and how to verify success.
+
+Show material constraints and risks before asking for a choice. Keep exclusions and consequences for data, compatibility, costs or deployment visible outside collapsed blocks.
+
+If there are no mechanism decisions, skip the list and menu. Go straight to the handoff if the user already approved this proposal. Otherwise, ask once whether to write the plan as proposed or revise it.
 
 Show one numbered list, prerequisites before dependents. Among independent decisions put the broadest impact first. A typical order is architecture, data and external contracts, component interactions, implementation details, then testing. Actual dependencies take precedence.
 
 Lead with the proposed outcome (A) on one line per item. Keep ⚠️ and any consequential risk visible. Label real alternatives B, C, etc. Put reasons, evidence and trade-offs in collapsed blocks below the list, for example:
 
 ```markdown
-3. ⚠️ A — Keep the existing public response shape. B — Version the endpoint.
+3. ⚠️ A — Keep the existing public response shape. B — Version the endpoint and migrate clients.
 
 <details>
 <summary>3 · Why keep the response shape?</summary>
@@ -95,30 +98,27 @@ A keeps existing clients working (see `client.go:42`). B allows a cleaner schema
 
 If folding is unavailable or uncertain, show the same short lines and offer details on demand via `?3`. Keep evidence for the handoff in either mode.
 
-Offer "1. Accept all (Recommended)" and "2. Review one by one", plus codes or free text in the same prompt. Include a brief key using actual item numbers: "3B accepts 1–2, picks B for 3 and leaves the rest unread. ?3 shows details."
+Offer "1. Accept all and write plan (Recommended)" and "2. Review one by one", plus codes or free text in the same prompt. Use the conversation language ("Принять все и составить план" in Russian). Tell the user the last choice leads straight to planning. Adapt the key to the actual list, e.g. "3B accepts 1–2, picks B for 3 and leaves the rest unread. ?3 shows details."
 
 - Resolve codes against the latest displayed list. `3B` accepts the displayed defaults of all pending items before 3, selects B for 3, and leaves **every later item unread**, including independent ones. `3A` works the same way for the default. A bare menu number selects a menu action.
 - Recheck dependent decisions against the new choice, including indirect dependencies. Drop obsolete items, add newly required ones and ask any new direction question first. Briefly confirm the choice and show only the remaining list in dependency order, continuing after the accepted prefix (4 onward in this example). Keep surviving IDs stable where possible and flag any renumbering. If a change invalidates an accepted decision, reopen it and affected dependents explicitly.
 - `?3` reveals details without accepting anything. For an unknown code or ambiguous reply, clarify without advancing. Free text changes only what it names. Never infer acceptance of unrelated items from a comment.
-- "Accept all" confirms the displayed pending items. "Review one by one" walks through them individually with the same dependency checks. Proceed to design only when nothing is pending. A code resolving the last item still requires separate design approval. Reopen affected decisions if a design revision changes them.
+- "Accept all and write plan" accepts the displayed pending items. "Review one by one" walks through them individually with the same dependency checks.
+- Read the entire reply. For "1, but keep the recipient anonymous", accept the choices subject to that constraint, recheck affected decisions and carry the constraint into planning without asking the user to repeat it.
 
-## Present the Design
+## Finish the Review
 
-- Present the complete design in one message, divided into sections scaled to complexity: a few sentences for straightforward work and up to roughly 200-300 words for a nuanced area. There is no approval between sections.
-- Cover the relevant architecture, components, interfaces, data flow, error handling, and testing strategy.
-- Prefer small units with one clear purpose and explicit dependencies. Each unit should be understandable and testable without reading its internals.
-- Keep the design focused on the approved goal and avoid speculative additions.
-- End with one question, "Approve this design?", as a numbered list: "1. Approve (Recommended)", "2. Revise". For a revision or a free-text comment, change the named sections and present the whole design again.
+- If you discover a new material decision, constraint or risk the user has yet to resolve, explain what changed and ask only about the affected point. Keep unrelated choices settled.
+- Accepting the last item approves the design, whether in bulk, by code or one by one. Once nothing remains unread or unresolved, go straight to the handoff below without a separate approval or a second presentation of the design.
 
 ## Hand Off to Loopai Plan
-
-After the design is approved:
 
 1. Summarize the approved design as structured context for `$loopai-plan`:
    - context and goals
    - chosen approach and why
    - rejected alternatives and their trade-offs
-   - verified project facts and constraints
+   - architecture, interfaces, data flow and error handling
+   - verified project facts, constraints, risks and any conditions in the user's reply
    - success criteria, non-goals, and testing expectations
    - the final decisions with their evidence, distinguishing explicit choices from defaults accepted in bulk
 2. Invoke `$loopai-plan` with that summary and the instructions below in the same message, so they travel with the invocation rather than resting on earlier conversation, and instruct it to record that context in the plan's `## Decisions` section and to add a `## Decision Log` section (no checkboxes there) with:

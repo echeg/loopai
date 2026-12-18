@@ -84,15 +84,16 @@ context, chosen approach, rejected alternatives, and verified facts in the
 plan's `## Decisions` section. This pipeline does not create an intermediate
 spec file or invoke `superpowers:writing-plans`.
 
-`loopai:loopai-brainstorm-v2` is the same pipeline for a user who usually accepts
-the recommended option: it asks one question at a time only about direction (goal,
-scope, order, non-goals), verifies every fork against the code first, decides the
-implementation forks in dependency order and offers details via `?3`. A reply
-of `3B` accepts 1–2, chooses B for 3 and leaves later items unread. It revises
-dependent items and finishes the review, presents the design in one
-message, and has `loopai:loopai-plan` run a `loopai:loopai-grill` round before
-offering to launch. Decided forks are logged as accepted only, never as rejected
-alternatives, so the grill can still challenge them.
+`loopai:loopai-brainstorm-v2` checks the code first and asks direction questions
+one at a time. It summarizes the design, constraints and risks before offering
+implementation decisions in dependency order. `?3` shows details. `3B` accepts
+1–2, chooses B for 3 and leaves the updated items from 4 onward for review.
+"Accept all and write plan" or a final individual choice goes straight to
+`loopai:loopai-plan`. Ask again only about unresolved choices or new material
+consequences. With no list, ask once if the proposal still needs approval.
+`loopai:loopai-plan` runs `loopai:loopai-grill` before offering to launch.
+Decided forks are logged as accepted only, never as rejected alternatives,
+so the grill can still challenge them.
 
 ## Codex CLI skills
 

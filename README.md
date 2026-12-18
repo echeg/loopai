@@ -156,10 +156,12 @@ The plugin provides eleven skills:
 - `loopai:loopai-plan` creates an executable implementation plan
 - `loopai:loopai-brainstorm` designs a feature interactively, then hands the
   approved design to `loopai:loopai-plan`
-- `loopai:loopai-brainstorm-v2` asks only about direction and proposes decisions
-  in dependency order. Reply `3B` to accept 1–2, choose B for 3 and review the
-  updated list from 4 onward. `?3` shows details without accepting anything.
-  After design approval, `loopai:loopai-plan` runs a grill round before launch
+- `loopai:loopai-brainstorm-v2` asks about direction, then shows a short design,
+  constraints, risks and decisions in dependency order. Choose
+  **Accept all and write plan** or review one by one. Reply `3B` to accept 1–2, choose B for 3
+  and review the updated list from 4 onward. `?3` shows details without accepting
+  anything. The last choice goes straight to `loopai:loopai-plan`, which runs a
+  grill round before asking whether to launch
 - `loopai:loopai-adopt` converts an existing specification or issue into a plan
 - `loopai:loopai-update` updates the installation through `make install`, then merges updated
   embedded defaults into local customizations
