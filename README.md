@@ -251,6 +251,14 @@ snapshots over 512 MiB, and reject in-worktree alternate Git directories.
 Active plans and generated drafts are limited to 8 MiB. Standalone
 skill copies use `/loopai-grill` instead of the namespaced plugin command.
 
+For a Claude gateway, set `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`
+together under `env` in the user settings file
+(`${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`). The isolated reviewer
+forwards this pair through the process environment. Use HTTPS or a local
+loopback HTTP URL. Explicit provider or credential environment variables
+take precedence as a group. Project settings stay disabled. If a configured
+gateway lacks its token, the review stops with a configuration error.
+
 The CLI remains the execution engine. The plugin adds Claude Code workflows
 for planning and operating it. Refresh the marketplace and plugin when a new
 version is published, then restart Claude Code to apply the update:

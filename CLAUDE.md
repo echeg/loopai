@@ -287,7 +287,10 @@ descriptor-anchored no-follow reads while excluding `.git/`, `.loopai/`,
 recovery paths, and their case aliases, reject files over 64 MiB and snapshots
 over 512 MiB, confine model reads to isolated temporary directories, and reject
 in-worktree alternate Git directories. The Claude wrapper exposes only
-read-only repository tools and disables user/project customizations; the Codex
+read-only repository tools and disables user/project customizations. Its
+`claude_provider.py` forwards only the user settings gateway URL and auth
+token through the environment when no provider or credentials were supplied
+by the caller. The Codex
 wrapper requires strict-config and permission-profile support, disables
 user/project config (forwarding only the selected custom model provider and
 model, with a bearer token in the environment rather than argv), rules, MCP

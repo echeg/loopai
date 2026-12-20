@@ -42,6 +42,7 @@ run_paths() {
 [[ -x "$path_helper" ]] || fail "missing executable deterministic plan-path helper"
 [[ -x "$snapshot_helper" ]] || fail "missing executable descriptor-anchored snapshot helper"
 [[ -x "$provider_helper" ]] || fail "missing executable Codex provider helper"
+[[ -f "$skill_dir/scripts/claude_provider.py" ]] || fail "missing Claude provider helper"
 [[ -x "$claude_wrapper" ]] || fail "missing executable isolated Claude wrapper"
 [[ -x "$codex_wrapper" ]] || fail "missing executable isolated Codex wrapper"
 
@@ -70,6 +71,8 @@ assert_contains "missing Codex wrapper requirement" 'call `claude -p` or `codex 
 assert_contains "missing Codex provider forwarding contract" 'forwarding from `${CODEX_HOME:-~/.codex}/config.toml` only the selected custom model provider and model'
 assert_contains "missing Codex token channel contract" 'through the environment and never in process arguments'
 assert_contains "missing Claude wrapper requirement" 'Never launch a plan-consuming Agent with inherited repository permissions'
+assert_contains "missing Claude provider forwarding contract" 'ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN pair'
+# shellcheck disable=SC2016 # Literal Markdown backticks.
 assert_contains "missing loopai plan-mode substitution ban" 'or substitute `loopai --plan` under any `--plan-model`'
 assert_contains "missing bounded plan input" '64 MiB or more than 512 MiB total'
 assert_contains "missing ignored-file snapshot exclusion" 'tracked and non-ignored untracked single-link regular files'
@@ -104,6 +107,7 @@ assert_contains "missing decision-log list-item format" 'write each entry as a M
 assert_contains "missing decision-log deferred dedup" "update that entry's date in place instead of appending a second line"
 assert_contains "missing decision-log entry preservation" 'preserve every existing entry'
 assert_contains "missing decision-log checkbox prohibition" 'never put a checkbox in it'
+# shellcheck disable=SC2016 # Literal Markdown backticks.
 assert_contains "missing decision-log checkbox reverification" '`## Decision Log` carries no checkbox'
 assert_contains "missing plan-off model requirements" 'Plan-off requires both isolated wrappers.'
 assert_contains "missing shared loopai-plan template" 'Both candidates must receive the same requirements and the same template.'
@@ -830,6 +834,9 @@ printf '%s\n' \
 	'#!/usr/bin/env bash' \
 	'if [[ "${1:-}" == "--help" ]]; then printf "%s\\n" "--safe-mode --setting-sources --strict-mcp-config --permission-mode --no-session-persistence"; exit 0; fi' \
 	'printf "%s\\n" "$@" >"$CLAUDE_ARGS_LOG"' \
+	'[[ "${ANTHROPIC_BASE_URL-unset}" == "${EXPECT_URL-unset}" ]] || exit 91' \
+	'[[ "${ANTHROPIC_AUTH_TOKEN-unset}" == "${EXPECT_TOKEN-unset}" ]] || exit 92' \
+	'[[ -z "${GRILL_UNRELATED_SETTING+x}" ]] || exit 93' \
 	'pwd -P >"$CLAUDE_CWD_LOG"' \
 	'[[ -f docs/plans/current.md ]] || exit 97' \
 	'[[ ! -e .loopai ]] || exit 98' \
@@ -879,8 +886,15 @@ printf '%s\n' \
 chmod +x "$fixture/fake-bin/codex"
 printf 'review this plan\n' >"$fixture/codex-prompt.txt"
 
-CLAUDE_ARGS_LOG="$fixture/claude.args" CLAUDE_CWD_LOG="$fixture/claude.cwd" CLAUDE_STDIN_LOG="$fixture/claude.stdin" TMPDIR="$fixture" PATH="$fixture/fake-bin:/usr/bin:/bin" \
-	bash "$claude_wrapper" "$fixture/repo" "$fixture/codex-prompt.txt" "$fixture/claude.stdout" "$fixture/claude.stderr"
+# Keep every Claude run independent of the developer's credentials and settings.
+mkdir -p "$fixture/claude-home/.claude" "$fixture/repo/.claude"
+printf '%s\n' '{"env":{"ANTHROPIC_BASE_URL":"https://project.invalid","ANTHROPIC_AUTH_TOKEN":"project"}}' >"$fixture/repo/.claude/settings.json"
+run_claude_fixture() {
+	env -i HOME="$fixture/claude-home" CLAUDE_ARGS_LOG="$fixture/claude.args" CLAUDE_CWD_LOG="$fixture/claude.cwd" \
+		CLAUDE_STDIN_LOG="$fixture/claude.stdin" TMPDIR="$fixture" PATH="$fixture/fake-bin:/usr/bin:/bin" "$@" \
+		bash "$claude_wrapper" "$fixture/repo" "$fixture/codex-prompt.txt" "$fixture/claude.stdout" "$fixture/claude.stderr"
+}
+run_claude_fixture
 [[ "$(<"$fixture/claude.stdout")" == "claude result" ]] || fail "Claude stdout was not captured"
 [[ ! -s "$fixture/claude.stderr" ]] || fail "successful Claude stderr was not captured separately"
 claude_snapshot_dir="$(<"$fixture/claude.cwd")"
@@ -908,6 +922,32 @@ printf '%s\n' \
 	--output-format \
 	text >"$fixture/expected-claude.args"
 diff -u "$fixture/expected-claude.args" "$fixture/claude.args" || fail "Claude isolation arguments changed"
+
+cat >"$fixture/claude-home/.claude/settings.json" <<'JSON'
+{"env":{"ANTHROPIC_BASE_URL":"https://gateway.invalid/v1","ANTHROPIC_AUTH_TOKEN":"grill-test-only","GRILL_UNRELATED_SETTING":"ignore"}}
+JSON
+run_claude_fixture EXPECT_URL=https://gateway.invalid/v1 EXPECT_TOKEN=grill-test-only
+diff -u "$fixture/expected-claude.args" "$fixture/claude.args" || fail "gateway changed Claude arguments"
+if grep -Fq 'grill-test-only' "$fixture"/claude.{args,stdin,stdout,stderr}; then
+	fail "Claude gateway token escaped the environment"
+fi
+run_claude_fixture ANTHROPIC_BASE_URL=https://override.invalid EXPECT_URL=https://override.invalid
+run_claude_fixture ANTHROPIC_AUTH_TOKEN=override EXPECT_TOKEN=override
+run_claude_fixture ANTHROPIC_API_KEY=override
+mkdir -p "$fixture/claude-custom"
+printf '%s\n' '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8080","ANTHROPIC_AUTH_TOKEN":"local"}}' >"$fixture/claude-custom/settings.json"
+run_claude_fixture CLAUDE_CONFIG_DIR="$fixture/claude-custom" EXPECT_URL=http://127.0.0.1:8080 EXPECT_TOKEN=local
+expect_failure "Claude used project settings" run_claude_fixture CLAUDE_CONFIG_DIR="$fixture/repo/.claude" EXPECT_URL=https://project.invalid EXPECT_TOKEN=project
+grep -Fq 'Cannot load Claude gateway' "$fixture/claude.stderr" || fail "missing Claude settings diagnostic"
+printf '%s\n' '{"env":{"ANTHROPIC_BASE_URL":"https://gateway.invalid"}}' >"$fixture/claude-home/.claude/settings.json"
+expect_failure "incomplete Claude gateway silently fell back" run_claude_fixture
+grep -Fq 'Cannot load Claude gateway' "$fixture/claude.stderr" || fail "incomplete Claude gateway diagnostic missing"
+printf '%s\n' '{"env":{"ANTHROPIC_BASE_URL":"http://remote.invalid","ANTHROPIC_AUTH_TOKEN":"grill-test-only"}}' >"$fixture/claude-home/.claude/settings.json"
+expect_failure "Claude used insecure remote gateway" run_claude_fixture
+grep -Fq 'Cannot load Claude gateway' "$fixture/claude.stderr" || fail "unsafe Claude gateway diagnostic missing"
+if grep -Fq 'grill-test-only' "$fixture/claude.stderr"; then fail "Claude diagnostic exposed token"; fi
+rm "$fixture/repo/.claude/settings.json"
+rmdir "$fixture/repo/.claude"
 
 expect_failure "missing Claude binary was not reported" env PATH="$fixture/empty-bin" /bin/bash "$claude_wrapper" \
 	"$fixture/repo" "$fixture/codex-prompt.txt" "$fixture/missing-claude.stdout" "$fixture/missing-claude.stderr"
