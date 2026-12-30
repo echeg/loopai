@@ -32,7 +32,9 @@ type Values struct {
 	CodexEnabledSet            bool // tracks if codex_enabled was explicitly set
 	CodexCommand               string
 	CodexTimeoutMs             int
-	CodexTimeoutMsSet          bool // tracks if codex_timeout_ms was explicitly set
+	CodexTimeoutMsSet          bool          // tracks if codex_timeout_ms was explicitly set
+	CodexReasoningTimeout      time.Duration // stop codex after this long of reasoning alone (0 = disabled)
+	CodexReasoningTimeoutSet   bool          // tracks if codex_reasoning_timeout was explicitly set
 	CodexSandbox               string
 	CodexSandboxSet            bool // tracks if codex_sandbox was explicitly set outside embedded defaults
 	WaitOnLimit                time.Duration
@@ -468,6 +470,14 @@ func (vl *valuesLoader) parseValuesFromBytes(data []byte) (Values, error) {
 		values.SessionTimeoutSet = true
 	}
 
+	// codex_reasoning_timeout duration
+	if d, ok, err := vl.parseDurationKey(section, "codex_reasoning_timeout"); err != nil {
+		return Values{}, err
+	} else if ok {
+		values.CodexReasoningTimeout = d
+		values.CodexReasoningTimeoutSet = true
+	}
+
 	// idle_timeout duration
 	if d, ok, err := vl.parseDurationKey(section, "idle_timeout"); err != nil {
 		return Values{}, err
@@ -575,6 +585,10 @@ func (dst *Values) mergeCodexFrom(src *Values) {
 	}
 	if src.CodexArgs != "" {
 		dst.CodexArgs = src.CodexArgs
+	}
+	if src.CodexReasoningTimeoutSet {
+		dst.CodexReasoningTimeout = src.CodexReasoningTimeout
+		dst.CodexReasoningTimeoutSet = true
 	}
 	if src.CodexTimeoutMsSet {
 		dst.CodexTimeoutMs = src.CodexTimeoutMs

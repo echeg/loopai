@@ -1107,6 +1107,24 @@ still returns the context error, and existing idle/session timeouts remain in fo
 Without an observed completion event (including a missing rollout file), there is no
 grace kill. This mechanism applies independently of whether reviewer idle timeout is enabled.
 
+`codexStallDetector` (`pkg/executor/codex_stall.go`) stops a Codex session whose reasoning goes
+nowhere. It observes main-rollout `response_item` records only (a child agent's rollout gets empty
+`rolloutSinks`), and anything but `reasoning` is progress. It trips on `codex_reasoning_timeout`
+(default 10m, 0 disables both checks) of uninterrupted reasoning, or on `stallLoopBlocks` (10)
+consecutive blocks with the same `encrypted_content` length: Codex splits long reasoning into blocks
+of a fixed token count, so real full blocks vary in size and only repeated text gives equal ones. In
+503 sessions of December 2026 healthy reasoning never ran past 77 s or two equal blocks; the one
+stalled session had 79. It acts only when a reasoning record arrives and drops pauses over
+`stallReasoningGap` (2m) from the clock, so a long command or a server's `retry-after` is not a stall;
+the block count survives such a pause because Codex's retry resumes the same loop. Stopping beats
+waiting because Codex rebuilds each retry from history that already holds the looped blocks, which
+makes the retry loop too, while a new session starts clean. `idle_timeout` cannot see any of this:
+every rollout record resets it. The stop cancels `execCtx` with a `codexStallError` cause, checked in
+`runResult` before the idle-timeout branch, and yields `Result.StallReason`; `retryPolicy.handleSoftStop`
+logs it and reports `TimedOut`, which every phase already handles. `stallCallback` ignores a stall
+found by the drain after the process exited. The setting is wired in `newBaseCodexExecutor`, so unlike
+`idle_timeout` it always covers the external reviewer.
+
 Claude and Codex runners on Windows start the process suspended, assign it to a Job Object
 with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resume its initial thread. This prevents
 fast launcher descendants from escaping assignment. Cancellation, idle/session timeout, and Codex
@@ -1498,7 +1516,10 @@ the underlying log first. Plan-creation mode has no validation timer. A nil
 reporter must return the section timer unchanged.
 
 Executor display streams are filtered by provenance, not text shape. Codex stderr forwards only the
-first run's resolved `model:`/`sandbox:`/`reasoning effort:` header lines; reasoning titles come from
+first run's resolved `model:`/`sandbox:`/`reasoning effort:` header lines and whole-line
+`ERROR: Reconnecting... n/m` or `waiting for network` notices (`codexReconnectPattern`, shown as
+`codex: Reconnecting... n/m`, consecutive network waits once; `codex exec` prints no reason with them);
+reasoning titles come from
 the rollout file's typed `reasoning` records through `formatParsedRolloutEvent`, because codex 0.144+
 echoes loaded skill and tool markdown onto stderr and a skill header such as `**Detect stale base:**`
 is indistinguishable from a real bold reasoning title. Only the first line of each summary is shown.

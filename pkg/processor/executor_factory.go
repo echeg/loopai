@@ -344,6 +344,7 @@ func (cfg Config) newBaseCodexExecutor(log Logger) *executor.CodexExecutor {
 	// external codex reviewer
 	e.ExtraArgs = cfg.AppConfig.CodexArgs
 	e.TimeoutMs = cfg.AppConfig.CodexTimeoutMs
+	e.ReasoningTimeout = cfg.AppConfig.CodexReasoningTimeout
 	e.ErrorPatterns = cfg.AppConfig.CodexErrorPatterns
 	e.LimitPatterns = cfg.AppConfig.CodexLimitPatterns
 	return e

@@ -69,6 +69,7 @@ codex_command
 codex_enabled
 codex_error_patterns
 codex_limit_patterns
+codex_reasoning_timeout
 codex_sandbox
 codex_timeout_ms
 color_claude_eval

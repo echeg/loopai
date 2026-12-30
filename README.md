@@ -1201,6 +1201,14 @@ repository. A codex phase rejects the duplicate outright only when its effective
 `danger-full-access` (the codex phase default), since that is when loopai emits the flag itself;
 setting `codex_sandbox` to anything else means codex phases accept the bypass silently too.
 
+Codex can get stuck reasoning without running a command or writing a message. Its own retries send
+the same reasoning back to the model, so waiting rarely helps. loopai stops such a session and starts
+a fresh one after 10 minutes of uninterrupted reasoning, or sooner when 10 reasoning blocks in a row
+have the same size, which means the model is repeating itself. This covers every Codex phase and
+external Codex reviewers. Change the limit with `codex_reasoning_timeout` in config (`0` turns both
+checks off). The progress log names the reason, and also shows Codex's own `Reconnecting... 2/5`
+notices.
+
 When `external_reviewers` is unset, loopai selects the provider other than `task_model`'s:
 
 - Claude task phase → Codex external reviewer

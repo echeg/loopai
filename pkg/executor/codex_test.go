@@ -1996,7 +1996,7 @@ func TestCodexExecutor_processRolloutLine_Rendering(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var got string
 			e := &CodexExecutor{OutputHandler: func(output string) { got = output }}
-			e.processRolloutLine([]byte(tc.line), newCodexTimingState(), time.Now, tc.render, nil, nil)
+			e.processRolloutLine([]byte(tc.line), newCodexTimingState(), time.Now, tc.render, rolloutSinks{})
 			assert.Equal(t, tc.want, got)
 		})
 	}
@@ -3267,7 +3267,7 @@ func TestCodexExecutor_trackRolloutCommandTiming_nilHandlerPreservesRendering(t 
 	line := []byte(`{"timestamp":"2026-08-07T09:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"unchanged"}]}}`)
 
 	assert.NotPanics(t, func() {
-		e.processRolloutLine(line, newCodexTimingState(), time.Now, true, nil, nil)
+		e.processRolloutLine(line, newCodexTimingState(), time.Now, true, rolloutSinks{})
 	})
 	assert.Equal(t, "unchanged", got)
 }
@@ -3370,7 +3370,7 @@ func TestCodexExecutor_tailRolloutFile_streamsAssistantMessages(t *testing.T) {
 	tailDone := make(chan struct{})
 	go func() {
 		defer close(tailDone)
-		e.tailRolloutFile(ctx, sessionID, nil, nil, nil)
+		e.tailRolloutFile(ctx, sessionID, nil, rolloutSinks{})
 	}()
 
 	// wait briefly for initial drain (assistant text + reasoning title)
@@ -3421,7 +3421,7 @@ func TestCodexExecutor_tailRolloutFile_tracksCommandsWithoutOutputHandler(t *tes
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.tailRolloutFile(ctx, sessionID, nil, nil, nil)
+		e.tailRolloutFile(ctx, sessionID, nil, rolloutSinks{})
 	}()
 
 	select {
@@ -3453,7 +3453,7 @@ func TestCodexExecutor_tailRolloutFile_ProcessesUnterminatedFinalRecordOnCancel(
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.tailRolloutFile(ctx, sessionID, nil, nil, nil)
+		e.tailRolloutFile(ctx, sessionID, nil, rolloutSinks{})
 	}()
 	time.Sleep(100 * time.Millisecond)
 	cancel()
@@ -3493,7 +3493,7 @@ func TestCodexExecutor_tailRolloutFile_TracksChildSessionCustomExec(t *testing.T
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.tailRolloutFile(ctx, sessionID, nil, nil, nil)
+		e.tailRolloutFile(ctx, sessionID, nil, rolloutSinks{})
 	}()
 
 	select {
@@ -3654,7 +3654,7 @@ func TestCodexExecutor_tailRolloutFile_CancelDropsPendingCommand(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.tailRolloutFile(ctx, sessionID, nil, nil, nil)
+		e.tailRolloutFile(ctx, sessionID, nil, rolloutSinks{})
 	}()
 	time.Sleep(100 * time.Millisecond)
 	cancel()
@@ -4182,9 +4182,9 @@ func TestCodexExecutor_processRolloutLine_TaskComplete(t *testing.T) {
 			e := &CodexExecutor{}
 			// A full or nil notification channel must never block rollout draining.
 			for range 2 {
-				e.processRolloutLine([]byte(tt.line), newCodexTimingState(), time.Now, tt.render, completed, nil)
+				e.processRolloutLine([]byte(tt.line), newCodexTimingState(), time.Now, tt.render, rolloutSinks{completed: completed})
 			}
-			e.processRolloutLine([]byte(tt.line), newCodexTimingState(), time.Now, tt.render, nil, nil)
+			e.processRolloutLine([]byte(tt.line), newCodexTimingState(), time.Now, tt.render, rolloutSinks{})
 			if tt.want {
 				require.Len(t, completed, 1)
 				assert.Equal(t, "done", <-completed)
@@ -4351,9 +4351,9 @@ func TestCodexExecutor_processRolloutLine_Usage(t *testing.T) {
 			var got codexUsage
 			e := &CodexExecutor{}
 			for _, line := range tt.lines {
-				e.processRolloutLine([]byte(line), newCodexTimingState(), time.Now, tt.render, nil, &got)
+				e.processRolloutLine([]byte(line), newCodexTimingState(), time.Now, tt.render, rolloutSinks{usage: &got})
 				// a nil accumulator must be tolerated on every path
-				e.processRolloutLine([]byte(line), newCodexTimingState(), time.Now, tt.render, nil, nil)
+				e.processRolloutLine([]byte(line), newCodexTimingState(), time.Now, tt.render, rolloutSinks{})
 			}
 			assert.Equal(t, tt.want, got)
 		})

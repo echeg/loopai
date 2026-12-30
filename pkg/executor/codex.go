@@ -116,6 +116,7 @@ type CodexExecutor struct {
 	ForceReadOnly        bool                                  // require the read-only sandbox even when the runtime disables its default sandbox; used by external review so it cannot modify the project. holds against loopai config (codex_sandbox) but not against ExtraArgs, which is trusted user input and can carry --dangerously-bypass-approvals-and-sandbox
 	ExtraArgs            string                                // user-supplied extras (codex_args / --codex-args), appended after loopai's own -c overrides so an explicit user value wins on key collision
 	IdleTimeout          time.Duration                         // kill session after this duration of no output, zero = disabled
+	ReasoningTimeout     time.Duration                         // stop a session that only reasons for this long or loops over identical reasoning blocks, zero = disabled
 	headerEmitted        atomic.Bool                           // tracks first invocation across Run() calls; false until first task/review then suppressed permanently — used to emit codex's resolved model/sandbox/effort once at the top of the run
 	callbackMu           sync.Mutex                            // serializes output and timing handlers; runner loggers require serialized calls
 	targetOS             string                                // for testing; empty uses runtime.GOOS
@@ -189,6 +190,7 @@ func (e *CodexExecutor) reviewerSandboxOverrides() []string {
 // codexFilterState tracks header separator count for filtering.
 type codexFilterState struct {
 	headerCount int  // tracks "--------" separators seen (show config between first two)
+	waiting     bool // the last reconnect notice shown was "waiting for network", which codex repeats while offline
 	firstRun    bool // when true, whitelist model/sandbox/effort lines from the header block so the user sees codex's resolved config once at the top of the run
 }
 
@@ -307,7 +309,11 @@ func (e *CodexExecutor) Run(ctx context.Context, prompt string) Result {
 	// usage belongs to this call alone: one executor serves several Run calls, and the
 	// tail goroutine is its only writer until <-tailDone below orders the read.
 	usage := &codexUsage{}
-	tailCancel, tailDone := e.startRolloutTail(execCtx, sessionIDCh, idleTouch, completed, usage)
+	sinks := rolloutSinks{
+		completed: completed, usage: usage,
+		stall: newCodexStallDetector(e.ReasoningTimeout, stallCallback(execCancel, runDone)),
+	}
+	tailCancel, tailDone := e.startRolloutTail(execCtx, sessionIDCh, idleTouch, sinks)
 
 	// read stdout entirely as final response; wrap with touch-on-read so reads
 	// keep the idle timer alive even while stderr is quiet.
@@ -386,6 +392,12 @@ func (e *CodexExecutor) runResult(ctx, execCtx context.Context, stdoutContent, l
 
 	// detect signal in stdout (the actual response)
 	signal := detectSignal(stdoutContent)
+
+	// checked before the idle timeout, whose condition any cancellation of execCtx meets.
+	if stall, ok := errors.AsType[*codexStallError](context.Cause(execCtx)); ok && ctx.Err() == nil {
+		e.logDroppedIdleErrors(stdoutErr, waitErr)
+		return e.stallResult(stdoutContent, signal, stderrRes, stall.reason)
+	}
 
 	// idle timeout: derived context canceled but parent is alive — not an error.
 	// mirrors the ClaudeExecutor idle-timeout completion path so callers see uniform behavior.
@@ -706,8 +718,14 @@ func (e *CodexExecutor) readStdout(r io.Reader) (string, error) {
 	return string(data), nil
 }
 
+// codexReconnectPattern matches the whole stderr line codex prints before it retries a
+// failed model request. codex exec names no reason there. the exact match keeps out
+// tool output that merely quotes such a line inside other text.
+var codexReconnectPattern = regexp.MustCompile(`^ERROR: (Reconnecting\.\.\. (?:\d+/\d+|waiting for network))$`)
+
 // shouldDisplay implements a simple filter for codex stderr output. it forwards
-// ONLY codex's resolved model/sandbox/effort lines, and only on the very first
+// codex's reconnect notices, since retries can otherwise keep a session silent for an
+// hour, and codex's resolved model/sandbox/effort lines, and only on the very first
 // codex invocation across this executor's lifetime (state.firstRun), so the user
 // sees what codex picked from ~/.codex/config.toml. everything else on stderr is
 // suppressed: per-iteration header repetition (workdir/provider/approval/session
@@ -724,6 +742,13 @@ func (e *CodexExecutor) shouldDisplay(line string, state *codexFilterState) (boo
 	s := strings.TrimSpace(line)
 	if s == "" {
 		return false, ""
+	}
+
+	if m := codexReconnectPattern.FindStringSubmatch(s); m != nil {
+		waiting := strings.HasSuffix(m[1], "waiting for network")
+		repeated := waiting && state.waiting
+		state.waiting = waiting
+		return !repeated, "codex: " + m[1]
 	}
 
 	var show bool
@@ -799,9 +824,8 @@ func (e *CodexExecutor) extractSessionID(line string) string {
 // cancel is called. caller must invoke tailCancel and wait on tailDone before
 // returning so the tailer drains remaining file content and exits cleanly.
 // Completion monitoring and usage also require the tailer when both display handlers are nil.
-// usage collects the main rollout's token totals; it may be nil.
 func (e *CodexExecutor) startRolloutTail(parent context.Context, sessionIDCh <-chan string, idleTouch func(),
-	completed chan<- string, usage *codexUsage) (context.CancelFunc, <-chan struct{}) {
+	sinks rolloutSinks) (context.CancelFunc, <-chan struct{}) {
 	tailCtx, tailCancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -810,7 +834,7 @@ func (e *CodexExecutor) startRolloutTail(parent context.Context, sessionIDCh <-c
 		case <-tailCtx.Done():
 			return
 		case id := <-sessionIDCh:
-			e.tailRolloutFile(tailCtx, id, idleTouch, completed, usage)
+			e.tailRolloutFile(tailCtx, id, idleTouch, sinks)
 		}
 	}()
 	return tailCancel, done
@@ -953,8 +977,7 @@ func (e *CodexExecutor) findRolloutFile(ctx context.Context, sessionID string) s
 // runs until ctx is canceled. on cancellation, drains any remaining buffered
 // lines before returning so late writes (e.g. codex flushing the final
 // assistant message just before exit) are not lost.
-func (e *CodexExecutor) tailRolloutFile(ctx context.Context, sessionID string, idleTouch func(),
-	completed chan<- string, usage *codexUsage) {
+func (e *CodexExecutor) tailRolloutFile(ctx context.Context, sessionID string, idleTouch func(), sinks rolloutSinks) {
 	path := e.findRolloutFile(ctx, sessionID)
 	if path == "" {
 		// suppress the diagnostic when the session was canceled — findRolloutFile
@@ -976,8 +999,7 @@ func (e *CodexExecutor) tailRolloutFile(ctx context.Context, sessionID string, i
 		log.Printf("codex rollout file open failed (%s); assistant output streaming disabled for this session", path)
 		return
 	}
-	states[path].completed = completed // child rollouts never complete the main invocation
-	states[path].usage = usage         // nor count toward its usage
+	states[path].sinks = sinks // child rollouts get none
 	defer func() {
 		for _, state := range states {
 			_ = state.file.Close()
@@ -1123,13 +1145,21 @@ func (e *CodexExecutor) shouldDiscoverChildRollout(
 	return knownParents[parentID]
 }
 
+// rolloutSinks are the consumers of the main rollout's records. a child agent's rollout
+// feeds none of them: it never completes the invocation, counts toward its usage, or
+// stalls it. every field may be nil.
+type rolloutSinks struct {
+	completed chan<- string       // receives the first task_complete message
+	usage     *codexUsage         // collects the token totals
+	stall     *codexStallDetector // watches for reasoning that makes no progress
+}
+
 type rolloutTailState struct {
-	completed chan<- string
-	usage     *codexUsage
-	file      *os.File
-	acc       []byte
-	timing    *codexTimingState
-	render    bool
+	sinks  rolloutSinks
+	file   *os.File
+	acc    []byte
+	timing *codexTimingState
+	render bool
 }
 
 func newRolloutTailState(path string, render bool) (*rolloutTailState, error) {
@@ -1154,7 +1184,7 @@ func (e *CodexExecutor) drainRolloutState(state *rolloutTailState, now func() ti
 				if i < 0 {
 					break
 				}
-				e.processRolloutLine(state.acc[:i], state.timing, now, state.render, state.completed, state.usage)
+				e.processRolloutLine(state.acc[:i], state.timing, now, state.render, state.sinks)
 				state.acc = state.acc[i+1:]
 			}
 		}
@@ -1167,7 +1197,7 @@ func (e *CodexExecutor) drainRolloutState(state *rolloutTailState, now func() ti
 	}
 	if final {
 		if line := bytes.TrimSpace(state.acc); len(line) > 0 {
-			e.processRolloutLine(line, state.timing, now, state.render, state.completed, state.usage)
+			e.processRolloutLine(line, state.timing, now, state.render, state.sinks)
 		}
 		state.acc = nil
 	}
@@ -1235,7 +1265,8 @@ type rolloutEvent struct {
 
 // rolloutPayload covers the response_item payload shapes we consume: assistant
 // messages (payload.type=message, role=assistant, text in Content), reasoning
-// summaries (payload.type=reasoning, titles in Summary), and the function_call /
+// summaries (payload.type=reasoning, titles in Summary, size of EncryptedContent for the
+// stall detector), and the function_call /
 // custom tool records command timing reads (Name, Arguments, Input, CallID, Output).
 // It also consumes event_msg task_complete records (LastAgentMessage) and token_count
 // records (Info), and carries a turn_context record's Model.
@@ -1249,6 +1280,7 @@ type rolloutPayload struct {
 	Arguments        string            `json:"arguments"`
 	Input            string            `json:"input"`
 	CallID           string            `json:"call_id"`
+	EncryptedContent string            `json:"encrypted_content"`
 	Output           json.RawMessage   `json:"output"`
 	Content          []struct {
 		Type string `json:"type"`
@@ -1362,35 +1394,38 @@ func parseRolloutRecord(line []byte) (rolloutEvent, rolloutPayload, bool) {
 }
 
 // processRolloutLine handles one rollout record. render is true for the main rollout
-// only; completion and usage come from the main rollout alone, so a child agent's
-// records never complete the invocation or count toward its usage.
+// only, and only the main rollout feeds sinks.
 func (e *CodexExecutor) processRolloutLine(line []byte, state *codexTimingState, now func() time.Time, render bool,
-	completed chan<- string, usage *codexUsage) {
+	sinks rolloutSinks) {
 	ev, payload, ok := parseRolloutRecord(line)
 	if !ok {
 		return
 	}
+	if !render {
+		sinks = rolloutSinks{}
+	}
 	if ev.Type == "turn_context" {
-		if render && usage != nil && payload.Model != "" {
-			usage.model = payload.Model
+		if sinks.usage != nil && payload.Model != "" {
+			sinks.usage.model = payload.Model
 		}
 		return
 	}
 	if ev.Type == "event_msg" {
 		switch {
-		case payload.Type == "task_complete" && render && completed != nil:
+		case payload.Type == "task_complete" && sinks.completed != nil:
 			select {
-			case completed <- payload.LastAgentMessage:
+			case sinks.completed <- payload.LastAgentMessage:
 			default:
 			}
-		case payload.Type == "token_count" && render && usage != nil && payload.Info != nil &&
+		case payload.Type == "token_count" && sinks.usage != nil && payload.Info != nil &&
 			payload.Info.TotalTokenUsage != nil:
 			// each record carries running totals, so the last one is the session's
 			totals := *payload.Info.TotalTokenUsage
-			usage.totals = &totals
+			sinks.usage.totals = &totals
 		}
 		return
 	}
+	sinks.stall.observe(payload, ev.Timestamp, now)
 	if e.CommandTimingHandler != nil {
 		e.trackRolloutCommandTiming(ev, payload, state, now)
 	}

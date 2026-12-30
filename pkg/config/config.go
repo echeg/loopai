@@ -164,8 +164,12 @@ type Config struct {
 	CodexArgs         string `json:"codex_args"`
 	CodexTimeoutMs    int    `json:"codex_timeout_ms"`
 	CodexTimeoutMsSet bool   `json:"-"` // tracks if codex_timeout_ms was explicitly set in config
-	CodexSandbox      string `json:"codex_sandbox"`
-	CodexSandboxSet   bool   `json:"-"` // tracks if codex_sandbox was explicitly set outside embedded defaults
+
+	// how long codex may only reason before its session is stopped, 0 = disabled
+	CodexReasoningTimeout time.Duration `json:"codex_reasoning_timeout"`
+
+	CodexSandbox    string `json:"codex_sandbox"`
+	CodexSandboxSet bool   `json:"-"` // tracks if codex_sandbox was explicitly set outside embedded defaults
 
 	ExternalReviewers    string `json:"external_reviewers"`   // ordered provider[:model[:effort]] reviewer chain
 	ExternalReviewersSet bool   `json:"-"`                    // tracks if external_reviewers was explicitly set in user config
@@ -428,6 +432,7 @@ func loadConfigFromDirs(globalDir, localDir string) (*Config, error) {
 		CodexArgs:                values.CodexArgs,
 		CodexTimeoutMs:           values.CodexTimeoutMs,
 		CodexTimeoutMsSet:        values.CodexTimeoutMsSet,
+		CodexReasoningTimeout:    values.CodexReasoningTimeout,
 		CodexSandbox:             values.CodexSandbox,
 		CodexSandboxSet:          values.CodexSandboxSet,
 		ExternalReviewers:        values.ExternalReviewers,

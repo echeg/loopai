@@ -2917,3 +2917,34 @@ func TestValuesLoader_Load_BacklogDir(t *testing.T) {
 		assert.Equal(t, "custom/backlog", values.BacklogDir)
 	})
 }
+
+func TestValuesLoader_Load_CodexReasoningTimeout(t *testing.T) {
+	load := func(t *testing.T, global, local string) (Values, error) {
+		t.Helper()
+		dir := t.TempDir()
+		globalCfg, localCfg := filepath.Join(dir, "global"), filepath.Join(dir, "local")
+		require.NoError(t, os.WriteFile(globalCfg, []byte(global), 0o600))
+		require.NoError(t, os.WriteFile(localCfg, []byte(local), 0o600))
+		return newValuesLoader(defaultsFS).Load(localCfg, globalCfg)
+	}
+	tests := []struct {
+		name, global, local string
+		want                time.Duration
+	}{
+		{name: "embedded default", want: 10 * time.Minute},
+		{name: "empty value keeps the default", global: "codex_reasoning_timeout =", want: 10 * time.Minute},
+		{name: "global value", global: "codex_reasoning_timeout = 25m", want: 25 * time.Minute},
+		{name: "local overrides global", global: "codex_reasoning_timeout = 25m", local: "codex_reasoning_timeout = 5m", want: 5 * time.Minute},
+		{name: "zero disables", global: "codex_reasoning_timeout = 0", want: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			values, err := load(t, tc.global, tc.local)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, values.CodexReasoningTimeout)
+		})
+	}
+
+	_, err := load(t, "codex_reasoning_timeout = -5m", "")
+	require.ErrorContains(t, err, "codex_reasoning_timeout")
+}
