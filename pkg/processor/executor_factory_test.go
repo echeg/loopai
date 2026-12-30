@@ -1183,3 +1183,26 @@ func TestExecutorFactory_Build_CodexArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestExecutorFactory_CodexReasoningTimeoutCoversEveryCodexExecutor(t *testing.T) {
+	appCfg := testAppConfig(t)
+	appCfg.CodexReasoningTimeout = 7 * time.Minute
+	reviewers := []config.ReviewerSpec{{Provider: config.ExternalReviewToolCodex}}
+
+	t.Run("external reviewer under claude phases", func(t *testing.T) {
+		cfg := Config{Mode: ModeFull, TaskModel: "claude", AppConfig: appCfg, ExternalReviewers: reviewers}
+		_, execs := (&executorFactory{}).Build(cfg, newRunnerMockLogger(""))
+		externalExec, ok := externalExecutor(t, execs).(*executor.CodexExecutor)
+		require.True(t, ok)
+		assert.Equal(t, 7*time.Minute, externalExec.ReasoningTimeout)
+		assert.Zero(t, externalExec.IdleTimeout)
+	})
+
+	t.Run("codex phase", func(t *testing.T) {
+		cfg := Config{Mode: ModeFull, TaskModel: "codex", AppConfig: appCfg}
+		_, execs := (&executorFactory{}).Build(cfg, newRunnerMockLogger(""))
+		taskExec, ok := execs.Task.(*executor.CodexExecutor)
+		require.True(t, ok)
+		assert.Equal(t, 7*time.Minute, taskExec.ReasoningTimeout)
+	})
+}

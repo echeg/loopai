@@ -214,7 +214,7 @@ func (p *retryPolicy) runWithSessionTimeout(ctx context.Context, run func(contex
 	if !useTimeout {
 		result := run(ctx, prompt)
 		p.reportUsage(result, toolName)
-		return phase.ExecutionResult{Result: result, TimedOut: p.handleIdleTimeout(result, toolName)}
+		return phase.ExecutionResult{Result: result, TimedOut: p.handleSoftStop(result, toolName)}
 	}
 
 	childCtx, cancel := context.WithTimeout(ctx, sessionTimeout)
@@ -231,7 +231,7 @@ func (p *retryPolicy) runWithSessionTimeout(ctx context.Context, run func(contex
 		return phase.ExecutionResult{Result: result, TimedOut: true}
 	}
 
-	return phase.ExecutionResult{Result: result, TimedOut: p.handleIdleTimeout(result, toolName)}
+	return phase.ExecutionResult{Result: result, TimedOut: p.handleSoftStop(result, toolName)}
 }
 
 // reportUsage passes a finished session's usage to the configured handler, whatever the session's
@@ -248,7 +248,13 @@ func (p *retryPolicy) reportUsage(result executor.Result, toolName string) {
 	p.cfg.UsageHandler(SessionUsage{Provider: toolName, Phase: ph, Usage: *result.Usage})
 }
 
-func (p *retryPolicy) handleIdleTimeout(result executor.Result, toolName string) bool {
+// handleSoftStop reports a session the executor stopped without an error, so the phase
+// starts a fresh one.
+func (p *retryPolicy) handleSoftStop(result executor.Result, toolName string) bool {
+	if result.StallReason != "" && result.Signal == "" {
+		p.log.Print("warning: %s session stopped: %s", toolName, result.StallReason)
+		return true
+	}
 	if result.IdleTimedOut && result.Signal == "" {
 		p.log.Print("warning: %s session idle timed out, no output activity detected", toolName)
 		return true

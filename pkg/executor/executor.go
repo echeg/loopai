@@ -32,6 +32,7 @@ type Result struct {
 	Signal         string // detected signal (COMPLETED, FAILED, etc.) or empty
 	Error          error  // execution error if any
 	IdleTimedOut   bool   // true when idle timeout fired (derived context canceled, parent alive)
+	StallReason    string // why codex was stopped for reasoning without progress, empty when it was not
 	Usage          *Usage // usage the session reported, nil when it reported none
 }
 

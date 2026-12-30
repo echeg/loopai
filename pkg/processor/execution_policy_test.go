@@ -2,6 +2,7 @@ package processor
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -679,4 +680,25 @@ func TestExecutionPolicy_NilUsageHandlerIgnoresUsage(t *testing.T) {
 	result := policy.runWithSessionTimeout(t.Context(), run, "prompt", "claude")
 	require.NoError(t, result.Result.Error)
 	assert.Equal(t, int64(1), result.Result.Usage.InputTokens)
+}
+
+func TestExecutionPolicy_StalledSessionIsTimedOutWithItsReason(t *testing.T) {
+	log := newMockLogger()
+	policy := newRetryPolicy(retryPolicyOpts{cfg: Config{TaskModel: "claude:opus", AppConfig: testAppConfig(t)}, log: log})
+	calls := 0
+	run := func(context.Context, string) executor.Result {
+		calls++
+		return executor.Result{StallReason: "reasoning is looping"}
+	}
+
+	result := policy.Run(t.Context(), run, "test prompt", "codex")
+
+	require.NoError(t, result.Result.Error)
+	assert.True(t, result.TimedOut, "the phase starts a fresh session after a timeout")
+	assert.Equal(t, 1, calls)
+	lines := make([]string, 0, len(log.PrintCalls()))
+	for _, call := range log.PrintCalls() {
+		lines = append(lines, fmt.Sprintf(call.Format, call.Args...))
+	}
+	assert.Contains(t, lines, "warning: codex session stopped: reasoning is looping")
 }

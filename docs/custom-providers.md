@@ -679,5 +679,6 @@ echo '{"type":"result","result":""}'
 **Timeout / stuck:**
 - loopai supports an optional per-session timeout via `--session-timeout` flag or `session_timeout` config option (e.g., `30m`, `1h`). It always applies to Claude calls; when `task_model` or `review_model` names codex it applies to every executor call. Otherwise external codex/custom review is not affected.
 - loopai also supports `--idle-timeout` flag or `idle_timeout` config option (e.g., `5m`). Unlike session timeout (fixed wall-clock limit), idle timeout resets on each output line and fires only when the session goes silent. It applies to every Claude call and every codex phase; external codex review is affected only when `task_model` or `review_model` names codex. Custom review is not affected.
+- `codex_reasoning_timeout` (default `10m`, `0` disables) stops a codex session that only reasons, without a command or message, or whose reasoning loops. It applies to every codex phase and to external codex review, whatever the other phases run.
 - Check if the underlying tool has its own timeout settings
 - For codex: adjust `CODEX_SANDBOX` if the sandbox is blocking operations

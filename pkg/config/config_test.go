@@ -1818,7 +1818,7 @@ func TestConfig_JSONShape(t *testing.T) {
 	wantKeys := []string{
 		"claude_command", "claude_args", "plan_model", "task_model", "review_model",
 		"codex_enabled", "codex_command", "codex_args",
-		"codex_timeout_ms", "codex_sandbox", "external_reviewers", "custom_review_script",
+		"codex_timeout_ms", "codex_reasoning_timeout", "codex_sandbox", "external_reviewers", "custom_review_script",
 		"iteration_delay_ms", "task_retry_count", "max_iterations", "max_external_iterations",
 		"review_patience", "review_cadence", "finalize", "finalize_merge_method", "finalize_checks_timeout", "report_enabled", "preserve_anthropic_api_key",
 		"pass_claude_md", "move_plan_on_completion", "worktree_enabled", "orca", "keep_awake", "plans_dir", "backlog_dir",
@@ -2034,4 +2034,14 @@ func Test_defaultsFS_ReviewScopeOnlyInExternalPrompts(t *testing.T) {
 			assert.NotContains(t, string(data), "{{REVIEW_SCOPE}}")
 		})
 	}
+}
+
+func TestLoad_CodexReasoningTimeout(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "loopai")
+	require.NoError(t, os.MkdirAll(configDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config"), []byte("codex_reasoning_timeout = 25m"), 0o600))
+
+	cfg, err := Load(configDir)
+	require.NoError(t, err)
+	assert.Equal(t, 25*time.Minute, cfg.CodexReasoningTimeout)
 }

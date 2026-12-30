@@ -139,6 +139,17 @@ codex_command = codex
 # default: 3600000 (1 hour)
 codex_timeout_ms = 3600000
 
+# codex_reasoning_timeout: stop a codex session that reasons for this long without
+# running a command or writing a message, and start over in a fresh session
+# applies to every codex session: plan, task, review, and external review
+# a session is also stopped, usually within a few minutes, when its reasoning loops:
+# 10 reasoning blocks of identical size in a row
+# codex's own retries resend the looping reasoning, so they rarely recover from this
+# running commands and waiting for the server do not count as reasoning
+# uses Go duration format (e.g., "10m", "30m"); 0 disables both checks
+# default: 10m
+codex_reasoning_timeout = 10m
+
 # codex_sandbox: sandbox mode for codex execution
 # available: read-only, workspace-write, danger-full-access
 # read-only: codex can read files but not write (safest for external review)
